@@ -24,6 +24,38 @@
         "https://raw.githubusercontent.com/DjangoCustard225/Vesper/main/altsource/screenshots/05-settings.jpg",
         "https://raw.githubusercontent.com/DjangoCustard225/Vesper/main/altsource/screenshots/06-search.jpg"
       ],
+      "screenshots": [
+        {
+          "imageURL": "https://raw.githubusercontent.com/DjangoCustard225/Vesper/main/altsource/screenshots/01-discover.jpg",
+          "width": 1179,
+          "height": 2556
+        },
+        {
+          "imageURL": "https://raw.githubusercontent.com/DjangoCustard225/Vesper/main/altsource/screenshots/02-movie.jpg",
+          "width": 1179,
+          "height": 2556
+        },
+        {
+          "imageURL": "https://raw.githubusercontent.com/DjangoCustard225/Vesper/main/altsource/screenshots/03-series.jpg",
+          "width": 1179,
+          "height": 2556
+        },
+        {
+          "imageURL": "https://raw.githubusercontent.com/DjangoCustard225/Vesper/main/altsource/screenshots/04-library.jpg",
+          "width": 1179,
+          "height": 2556
+        },
+        {
+          "imageURL": "https://raw.githubusercontent.com/DjangoCustard225/Vesper/main/altsource/screenshots/05-settings.jpg",
+          "width": 1179,
+          "height": 2556
+        },
+        {
+          "imageURL": "https://raw.githubusercontent.com/DjangoCustard225/Vesper/main/altsource/screenshots/06-search.jpg",
+          "width": 1179,
+          "height": 2556
+        }
+      ],
       "version": "0.5.4",
       "versionDate": "2026-11-22",
       "versionDescription": "• Introduced widgets for Continue Watching, Up Next and your Library.\n• New app icon.\n• Cleaned up the API entry pages.\n• iCloud sync for your library and add-ons.\n• Various UI refinements.",
