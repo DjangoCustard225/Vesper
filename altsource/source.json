@@ -17,10 +17,12 @@
       "tintColor": "7C8494",
       "category": "entertainment",
       "screenshotURLs": [
-        "https://raw.githubusercontent.com/DjangoCustard225/Vesper/main/altsource/screenshots/1-home.jpg",
-        "https://raw.githubusercontent.com/DjangoCustard225/Vesper/main/altsource/screenshots/2-details.jpg",
-        "https://raw.githubusercontent.com/DjangoCustard225/Vesper/main/altsource/screenshots/3-actor.jpg",
-        "https://raw.githubusercontent.com/DjangoCustard225/Vesper/main/altsource/screenshots/4-settings.jpg"
+        "https://raw.githubusercontent.com/DjangoCustard225/Vesper/main/altsource/screenshots/1-discover.jpg",
+        "https://raw.githubusercontent.com/DjangoCustard225/Vesper/main/altsource/screenshots/2-movie.jpg",
+        "https://raw.githubusercontent.com/DjangoCustard225/Vesper/main/altsource/screenshots/3-series.jpg",
+        "https://raw.githubusercontent.com/DjangoCustard225/Vesper/main/altsource/screenshots/4-library.jpg",
+        "https://raw.githubusercontent.com/DjangoCustard225/Vesper/main/altsource/screenshots/5-settings.jpg",
+        "https://raw.githubusercontent.com/DjangoCustard225/Vesper/main/altsource/screenshots/6-search.jpg"
       ],
       "version": "0.5.4",
       "versionDate": "2026-11-22",
