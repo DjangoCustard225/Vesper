@@ -18,17 +18,10 @@ Vesper is a media player written in Swift for iOS. It connects to external servi
 
 ## Screenshots
 
-<p align="center">
-  <img src="altsource/screenshots/01-discover.jpg" width="32%" alt="Discover">
-  <img src="altsource/screenshots/02-movie.jpg" width="32%" alt="Movie details">
-  <img src="altsource/screenshots/03-series.jpg" width="32%" alt="Series details">
-</p>
-
-<p align="center">
-  <img src="altsource/screenshots/04-library.jpg" width="32%" alt="Library">
-  <img src="altsource/screenshots/05-settings.jpg" width="32%" alt="Settings">
-  <img src="altsource/screenshots/06-search.jpg" width="32%" alt="Search">
-</p>
+<picture>
+  <source media="(max-width: 600px)" srcset="docs/screenshots/vesper-mobile.png">
+  <img src="docs/screenshots/vesper-desktop.png" width="100%" alt="Vesper home, title details, search, library, source picker and settings screens">
+</picture>
 
 ## What you can do
 
