@@ -6,6 +6,12 @@ protocol NNTPWire: Sendable {
     func send(_ data: Data) async throws
     func receive() async throws -> Data
     func close()
+    /// False once the socket is known to be gone, so an idle connection isn't handed out dead.
+    var isOpen: Bool { get }
+}
+
+extension NNTPWire {
+    var isOpen: Bool { true }
 }
 
 /// One NNTP connection. BODY commands are pipelined: each request is sent as soon as it is
@@ -38,6 +44,8 @@ actor NNTPClient {
     /// False once the socket failed or was closed; a pool must not hand it out again.
     var isUsable: Bool { failure == nil }
     func close() { fail(.connection) }
+    /// Read without waiting on the actor, so the pool can skip a dropped socket when it picks one.
+    nonisolated var socketOpen: Bool { wire.isOpen }
     func test() async throws { try await openOnce() }
     func article(_ id: String) async throws -> [Data] {
         guard !id.isEmpty, id.utf8.count <= 1000,
@@ -268,6 +276,12 @@ public actor NNTPPool: ArticleSource {
     private var limit: Int
     private var clients: [ObjectIdentifier: NNTPClient] = [:]
     private var load: [ObjectIdentifier: Int] = [:]
+    /// When each unused connection last finished a request.
+    private var idleSince: [ObjectIdentifier: ContinuousClock.Instant] = [:]
+    /// Providers and mobile networks drop quiet sockets without telling the client, and a request sent
+    /// on one fails or waits out its deadline. After a pause, the app in the background, or the player
+    /// sitting on a full buffer, a quiet connection is replaced instead of trusted.
+    private static let idleLimit: Duration = .seconds(45)
     /// Connections being opened ahead of demand; they count against the limit.
     private var warming = 0
     private var active: [UUID: NNTPClient] = [:]
@@ -333,7 +347,7 @@ public actor NNTPPool: ArticleSource {
                     self.warming -= 1
                     guard !self.stopped, self.clients.count < self.limit else { await client.close(); return }
                     let key = ObjectIdentifier(client)
-                    self.clients[key] = client; self.load[key] = 0
+                    self.clients[key] = client; self.load[key] = 0; self.idleSince[key] = .now
                     self.dispatch()
                 } catch {
                     self.warming -= 1
@@ -365,6 +379,7 @@ public actor NNTPPool: ArticleSource {
     /// Playback demand is never queued behind another article: it is what the player is waiting
     /// on, and a repeat request for a slow article must not land on the socket that is stalling.
     private func available(for priority: ArticlePriority) throws -> NNTPClient? {
+        discardStaleConnections()
         if let key = load.first(where: { $0.value == 0 })?.key, let client = clients[key] { return client }
         if count < limit {
             let client = try makeClient(), key = ObjectIdentifier(client)
@@ -372,11 +387,23 @@ public actor NNTPPool: ArticleSource {
             return client
         }
         if depth > 1, priority != .playback,
-            let key = load.filter({ $0.value < depth }).min(by: { $0.value < $1.value })?.key
+            let key = load.filter({ $0.value < depth && clients[$0.key]?.socketOpen == true })
+                .min(by: { $0.value < $1.value })?.key
         {
             return clients[key]
         }
         return nil
+    }
+    /// Closes unused connections whose socket is gone or that have been quiet too long.
+    private func discardStaleConnections() {
+        let now = ContinuousClock.now
+        for (key, value) in load where value == 0 {
+            guard let client = clients[key] else { continue }
+            let quiet = idleSince[key].map { $0.duration(to: now) > Self.idleLimit } ?? false
+            guard quiet || !client.socketOpen else { continue }
+            clients[key] = nil; load[key] = nil; idleSince[key] = nil
+            Task { await client.close() }
+        }
     }
     private func assign(_ id: UUID, _ client: NNTPClient) {
         active[id] = client; load[ObjectIdentifier(client), default: 0] += 1
@@ -394,8 +421,9 @@ public actor NNTPPool: ArticleSource {
         let key = ObjectIdentifier(client)
         if clients[key] != nil {
             load[key] = max(0, (load[key] ?? 1) - 1)
+            if load[key] == 0 { idleSince[key] = .now }
             if !reusable || stopped {
-                clients[key] = nil; load[key] = nil
+                clients[key] = nil; load[key] = nil; idleSince[key] = nil
                 Task { await client.close() }
             }
         }
@@ -421,7 +449,7 @@ public actor NNTPPool: ArticleSource {
     }
     public func stop() async {
         stopped = true; promoted = []
-        let open = Array(clients.values); clients = [:]; load = [:]
+        let open = Array(clients.values); clients = [:]; load = [:]; idleSince = [:]
         for waiter in waiting { waiter.continuation.resume(throwing: UsenetError.cancelled) }; waiting = []
         for client in open { await client.close() }
     }

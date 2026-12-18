@@ -18,6 +18,10 @@ final class WidgetPublisher {
     static let shelfBackdropLimit = 6
 
     private var scheduled: Task<Void, Never>?
+    /// When the scheduled publish runs; nil once it has started or none is waiting.
+    private var scheduledFire: ContinuousClock.Instant?
+    /// The publish in progress. Each one waits for the one before.
+    private var running: Task<Void, Never>?
     private var published: WidgetShelf?
     private let upNextFeed = UpNextFeedController()
     private var upNextRequest: UpNextRequest?
@@ -44,20 +48,52 @@ final class WidgetPublisher {
 
     func schedule(store: AppStore, delay: Duration = .seconds(2)) {
         scheduled?.cancel()
+        let fire = ContinuousClock.now + delay
+        scheduledFire = fire
         scheduled = Task { [weak store] in
-            try? await Task.sleep(for: delay)
-            guard !Task.isCancelled, let store else { return }
+            try? await Task.sleep(until: fire)
+            guard !Task.isCancelled else { return }
+            self.scheduledFire = nil
+            guard let store else { return }
             await self.publish(store: store, refreshUpNext: false)
         }
     }
 
+    /// For playback checkpoints, which arrive every 15 seconds. A publish already waiting is kept, so
+    /// the widgets refresh at most once a minute while a video plays; leaving the app publishes at once.
+    func scheduleProgress(store: AppStore) {
+        guard scheduledFire == nil else { return }
+        schedule(store: store, delay: .seconds(60))
+    }
+
     /// Publishes now. A background refresh passes `refreshUpNext` to look for newly aired episodes.
     func publish(store: AppStore, refreshUpNext: Bool) async {
+        // One at a time: two publishes at once could each delete artwork the other just saved.
+        let previous = running
+        let task = Task {
+            await previous?.value
+            guard !Task.isCancelled else { return }
+            await self.write(store: store, refreshUpNext: refreshUpNext)
+        }
+        running = task
+        await withTaskCancellationHandler {
+            await task.value
+        } onCancel: {
+            task.cancel()
+        }
+    }
+
+    private func write(store: AppStore, refreshUpNext: Bool) async {
         guard let directory = SharedContainer.shelfDirectory else { return }
         // Publishing before saved data is read would empty the widgets.
         await store.waitUntilLoaded()
         guard !Task.isCancelled else { return }
-        let previous = published ?? WidgetShelf.load()
+        let previous: WidgetShelf
+        if let published {
+            previous = published
+        } else {
+            previous = await Task.detached(priority: .utility) { WidgetShelf.load() }.value
+        }
         let upNext = await upNextItems(store: store, force: refreshUpNext)
         guard !Task.isCancelled else { return }
 
@@ -88,7 +124,7 @@ final class WidgetPublisher {
 
         let continuing =
             store.showContinueWatching
-            ? Array(store.watchProgress.continueWatching.prefix(Self.continueWatchingLimit)) : []
+            ? Array(store.continueWatching.prefix(Self.continueWatchingLimit)) : []
         let presentation = store.catalogPresentation
         let rows = presentation.rows.filter { !$0.items.isEmpty }.prefix(Self.catalogLimit)
         // Home catalogs only load in the foreground, so until they do the last ones are kept,
@@ -156,7 +192,7 @@ final class WidgetPublisher {
 
     private func upNextItems(store: AppStore, force: Bool) async -> [UpNextFeedController.Item] {
         let request = UpNextRequest(
-            seeds: UpNext.homeSeeds(in: store.watchProgress, limit: Self.upNextLimit),
+            seeds: Array(store.upNextSeeds.prefix(Self.upNextLimit)),
             context: store.metadataConfigurationRevision + store.addonRevision.uuidString, loaded: .now)
         if !force, let upNextRequest, upNextRequest.matches(request) { return upNextFeed.items }
         await upNextFeed.load(request.seeds, context: request.context) { seed in

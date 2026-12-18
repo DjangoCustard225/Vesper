@@ -6,12 +6,30 @@ struct LibraryView: View {
     @State private var filter = "all"
     @State private var selectedDownload: MediaItem?
     @State private var selectedDetail: MediaItem?
+    @Namespace private var zoom
+    @State private var titles = LibraryTitles()
     var offlineOnly = false
     var goOnline: (() -> Void)? = nil
 
     private var records: [DownloadRecord] {
         offlineOnly ? store.downloads.completed : store.downloads.records
     }
+    /// What the grid's titles are built from: saved titles, each download's title, whether it has
+    /// finished, and its saved artwork. Progress and messages are left out, as they change constantly.
+    private var titlesKey: Int {
+        var hasher = Hasher()
+        hasher.combine(offlineOnly)
+        hasher.combine(store.libraryRevision)
+        for record in records {
+            hasher.combine(record.id)
+            hasher.combine(record.phase == .completed)
+            hasher.combine(record.media.poster)
+            hasher.combine(record.artwork)
+        }
+        hasher.combine(store.downloads.disk.artwork)
+        return hasher.finalize()
+    }
+
     private var allItems: [MediaItem] {
         let records = records
         let downloads = TitleIndex(records, media: \.media)
@@ -25,12 +43,30 @@ struct LibraryView: View {
         }
     }
 
+    private var filterMenu: some View {
+        Menu {
+            Picker("Content type", selection: $filter) {
+                Label("All", systemImage: "square.grid.2x2").tag("all")
+                Label("Movies", systemImage: "film").tag("movie")
+                Label("Shows", systemImage: "tv").tag("series")
+            }
+            .pickerStyle(.inline)
+        } label: {
+            // Filled in while only movies or shows are listed.
+            Label(
+                "Filter",
+                systemImage: filter == "all"
+                    ? "line.3.horizontal.decrease" : "line.3.horizontal.decrease.circle.fill")
+        }
+        .accessibilityValue(filter == "movie" ? "Movies" : filter == "series" ? "Shows" : "All")
+    }
+
     var body: some View {
-        let allItems = allItems
+        // Downloads save their progress every few seconds; the titles are only rebuilt when they change.
+        let allItems = titles.items(for: titlesKey) { allItems }
         let items = allItems.filter { filter == "all" || $0.type == filter }
         ScrollView {
             VStack(alignment: .leading, spacing: 24) {
-                if !allItems.isEmpty { MediaTypePicker(selection: $filter) }
                 if allItems.isEmpty {
                     ContentUnavailableView(
                         offlineOnly ? "No downloaded videos" : "Make it a movie night",
@@ -41,7 +77,9 @@ struct LibraryView: View {
                                 : "Save a movie or series to see it here.")
                     ).padding(.top, 70)
                 } else if items.isEmpty {
-                    ContentUnavailableView("Nothing here yet", systemImage: "rectangle.stack")
+                    ContentUnavailableView(
+                        filter == "movie" ? "No movies yet" : "No shows yet", systemImage: "rectangle.stack"
+                    ).padding(.top, 70)
                 } else {
                     MediaGrid(
                         items: items,
@@ -53,19 +91,39 @@ struct LibraryView: View {
                             }
                         },
                         onViewDetails: { selectedDetail = $0 },
-                        showsDownloadProgress: !offlineOnly)
+                        showsDownloadProgress: !offlineOnly, zoomNamespace: zoom)
                 }
             }.padding(20).frame(maxWidth: 1100).frame(maxWidth: .infinity)
         }
         .appBackground().navigationTitle(offlineOnly ? "Downloaded" : "Library")
-        .navigationDestination(item: $selectedDetail) { DetailView(item: $0) }
+        .navigationDestination(item: $selectedDetail) {
+            DetailView(item: $0).zoomTransition(from: $0.key, in: zoom)
+        }
         .toolbar {
             if offlineOnly, store.downloads.networkAvailable, let goOnline {
                 ToolbarItem(placement: .topBarTrailing) { Button("Go Online", action: goOnline) }
+            }
+            // Also offered while a filter is on, so it can always be turned off again.
+            if !allItems.isEmpty || filter != "all" {
+                ToolbarItem(placement: .topBarTrailing) { filterMenu }
             }
         }
         .sheet(item: $selectedDownload) { item in
             DownloadTitleSheet(media: item, completedOnly: offlineOnly)
         }
+    }
+}
+
+/// The Library grid's last titles and what they were built from.
+@MainActor private final class LibraryTitles {
+    private var key: Int?
+    private var items: [MediaItem] = []
+
+    func items(for key: Int, build: () -> [MediaItem]) -> [MediaItem] {
+        if key != self.key {
+            items = build()
+            self.key = key
+        }
+        return items
     }
 }

@@ -21,11 +21,15 @@ struct PeoplePortraitsView: View {
     @State private var selectedTitle: MediaItem?
     @State private var failedPortraitURLs: Set<URL> = []
     let title: String
+    /// Opens a title chosen from someone's filmography. The row sits in the title page's lazy stack,
+    /// where a navigation destination can't be declared, so the page that owns the row pushes it.
+    private let openTitle: ((MediaItem) -> Void)?
 
-    init(people: [CastMember], title: String) {
+    init(people: [CastMember], title: String, openTitle: ((MediaItem) -> Void)? = nil) {
         self.title = title
-        self.nameLineLimit = 3
+        self.nameLineLimit = 2
         self.isCrew = false
+        self.openTitle = openTitle
         self.people = people.compactMap { person in
             guard let portrait = person.portraitURL.flatMap({ try? AddonURL.http($0) }) else { return nil }
             return Person(
@@ -34,10 +38,11 @@ struct PeoplePortraitsView: View {
         }
     }
 
-    init(crew: [CrewMember], title: String = "Crew") {
+    init(crew: [CrewMember], title: String = "Crew", openTitle: ((MediaItem) -> Void)? = nil) {
         self.title = title
-        self.nameLineLimit = 1
+        self.nameLineLimit = 2
         self.isCrew = true
+        self.openTitle = openTitle
         self.people = crew.compactMap { person in
             guard let portrait = person.portraitURL.flatMap({ try? AddonURL.http($0) }) else { return nil }
             return Person(
@@ -54,35 +59,44 @@ struct PeoplePortraitsView: View {
         nameLineLimit = source.nameLineLimit
         isCrew = source.isCrew
         showsGrid = true
+        // The full list is its own page, outside any lazy stack, so it pushes titles itself.
+        openTitle = nil
     }
 
     private var visiblePeople: [Person] { people.filter { !failedPortraitURLs.contains($0.portraitURL) } }
 
     var body: some View {
         if !visiblePeople.isEmpty {
-            portraits
-                .sheet(item: $selectedPerson, onDismiss: openSelectedTitle) { person in
-                    if isCrew {
-                        CrewDetailsSheet(person: person)
-                            .presentationDetents([.medium, .large]).presentationDragIndicator(.visible)
-                    } else if let id = person.tmdbID {
-                        ActorFilmographySheet(
-                            personID: id, name: person.name, portraitURL: person.portraitURL
-                        ) { item in
-                            guard selectedPerson != nil else { return }
-                            pendingTitle = item
-                            selectedPerson = nil
-                        }.presentationDetents([.large]).presentationDragIndicator(.visible)
-                    } else {
-                        TVDBActorSheet(person: person) { item in
-                            guard selectedPerson != nil else { return }
-                            pendingTitle = item
-                            selectedPerson = nil
-                        }.presentationDetents([.large]).presentationDragIndicator(.visible)
-                    }
-                }
-                .navigationDestination(item: $selectedTitle) { DetailView(item: $0) }
+            if openTitle == nil {
+                presentingPortraits.navigationDestination(item: $selectedTitle) { DetailView(item: $0) }
+            } else {
+                presentingPortraits
+            }
         }
+    }
+
+    private var presentingPortraits: some View {
+        portraits
+            .sheet(item: $selectedPerson, onDismiss: openSelectedTitle) { person in
+                if isCrew {
+                    CrewDetailsSheet(person: person)
+                        .presentationDetents([.medium, .large]).presentationDragIndicator(.visible)
+                } else if let id = person.tmdbID {
+                    ActorFilmographySheet(
+                        personID: id, name: person.name, portraitURL: person.portraitURL
+                    ) { item in
+                        guard selectedPerson != nil else { return }
+                        pendingTitle = item
+                        selectedPerson = nil
+                    }.presentationDetents([.large]).presentationDragIndicator(.visible)
+                } else {
+                    TVDBActorSheet(person: person) { item in
+                        guard selectedPerson != nil else { return }
+                        pendingTitle = item
+                        selectedPerson = nil
+                    }.presentationDetents([.large]).presentationDragIndicator(.visible)
+                }
+            }
     }
 
     @ViewBuilder private var portraits: some View {
@@ -113,7 +127,7 @@ struct PeoplePortraitsView: View {
     }
 
     private var row: some View {
-        VStack(alignment: .leading, spacing: 16) {
+        VStack(alignment: .leading, spacing: 12) {
             NavigationLink {
                 PeoplePortraitsView(copying: self)
             } label: {
@@ -122,16 +136,17 @@ struct PeoplePortraitsView: View {
             .buttonStyle(.plain).accessibilityHint("Shows everyone in \(title)")
             ScrollView(.horizontal) {
                 LazyHStack(alignment: .top, spacing: 18) {
-                    ForEach(visiblePeople) { person in personButton(person) }
-                }.padding(.horizontal, 24)
-            }.scrollIndicators(.hidden).appScrollEdges().padding(.horizontal, -24)
+                    ForEach(visiblePeople) { person in personButton(person).shelfScrollMotion() }
+                }.scrollTargetLayout()
+            }.snapsToCards(margin: 24, stride: 110 + 18).scrollIndicators(.hidden).appScrollEdges().padding(
+                .horizontal, -24)
         }
     }
 
     private func openSelectedTitle() {
         guard let pendingTitle else { return }
         self.pendingTitle = nil
-        selectedTitle = pendingTitle
+        if let openTitle { openTitle(pendingTitle) } else { selectedTitle = pendingTitle }
     }
 
     private func portraitCard(_ person: Person) -> some View {
@@ -147,10 +162,14 @@ struct PeoplePortraitsView: View {
                     if failed { failedPortraitURLs.insert(person.portraitURL) }
                 }
             }.frame(width: 100, height: 100).clipShape(Circle()).accessibilityHidden(true)
-            Text(person.name).font(.subheadline.weight(.semibold)).foregroundStyle(.primary)
-                .lineLimit(nameLineLimit).truncationMode(.tail)
+            // Names wrap rather than cut off, and every name keeps two lines' space so the roles
+            // beneath line up along the row.
+            Text(person.name).font(.footnote.weight(.semibold)).foregroundStyle(.primary)
+                .lineLimit(nameLineLimit, reservesSpace: !showsGrid).truncationMode(.tail)
+                .fixedSize(horizontal: false, vertical: true)
             if !isCrew, let subtitle = person.subtitle {
-                Text(subtitle).font(.caption).foregroundStyle(.secondary).lineLimit(3)
+                Text(subtitle).font(.caption).foregroundStyle(.secondary).lineLimit(2)
+                    .fixedSize(horizontal: false, vertical: true)
             }
         }.frame(width: 110, alignment: .topLeading).contentShape(Rectangle())
     }
@@ -204,5 +223,26 @@ struct PeoplePortraitsView: View {
                     }
             }.fontDesign(.default)
         }
+    }
+}
+
+/// A cast row's shape while the title's people load.
+struct SkeletonPeopleRow: View {
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Capsule().fill(Design.skeleton).frame(width: 90, height: 20).padding(.vertical, 6)
+            HStack(alignment: .top, spacing: 18) {
+                ForEach(0..<6, id: \.self) { _ in
+                    VStack(alignment: .leading, spacing: 9) {
+                        Circle().fill(Design.skeleton).frame(width: 100, height: 100)
+                        Capsule().fill(Design.skeleton).frame(width: 84, height: 11)
+                        Capsule().fill(Design.skeleton).frame(width: 60, height: 9)
+                    }.frame(width: 110, alignment: .leading)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading).clipped()
+        }
+        .skeletonPulse()
+        .accessibilityElement().accessibilityLabel("Loading")
     }
 }

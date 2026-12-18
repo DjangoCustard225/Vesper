@@ -85,7 +85,12 @@ public struct WatchProgressRepository: Sendable {
         return (state, true)
     }
 
-    public func save(_ state: WatchProgress) throws {
+    public func save(_ state: WatchProgress) throws { _ = try save(state, replacing: nil) }
+
+    /// Saves `state` and returns what was written. `current` is what this process last wrote here,
+    /// already checked and current: it becomes the backup as it is, instead of the file being read,
+    /// decoded and encoded again on every playback checkpoint.
+    func save(_ state: WatchProgress, replacing current: Data?) throws -> Data {
         guard state.isValid else { throw WatchProgressError.writeFailed }
         let data = try JSONEncoder().encode(Envelope(version: 3, progress: state))
         _ = try Self.decode(data)
@@ -93,7 +98,10 @@ public struct WatchProgressRepository: Sendable {
             let manager = FileManager.default
             try manager.createDirectory(
                 at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-            if manager.fileExists(atPath: url.path) {
+            if let current {
+                try write(current, backupURL)
+                try PersistenceIO.excludeFromBackup(backupURL)
+            } else if manager.fileExists(atPath: url.path) {
                 let old = try read(url)
                 do {
                     let previous = try Self.decode(old)
@@ -110,6 +118,7 @@ public struct WatchProgressRepository: Sendable {
             try write(data, url)
             try PersistenceIO.excludeFromBackup(url)
         } catch let error as WatchProgressError { throw error } catch { throw WatchProgressError.writeFailed }
+        return data
     }
 
 }

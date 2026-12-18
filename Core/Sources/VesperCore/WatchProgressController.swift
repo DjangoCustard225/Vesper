@@ -1,15 +1,31 @@
 import Foundation
 import Observation
 
+/// What screens look up in watch progress, worked out off the main actor once per change.
+struct WatchProgressSummary: Sendable {
+    let index: WatchStatusIndex
+    let continueWatching: [WatchRecord]
+    let upNextSeeds: [UpNext.Seed]
+
+    init(_ progress: WatchProgress) {
+        index = WatchStatusIndex(progress)
+        continueWatching = progress.continueWatching
+        upNextSeeds = UpNext.homeSeeds(in: progress)
+    }
+}
+
 /// Serializes read-modify-write operations and publishes state only after durable storage succeeds.
 /// An unreadable repository stays read-only so a new session cannot overwrite damaged user data.
 @MainActor @Observable
 public final class WatchProgressController {
     public private(set) var state = WatchProgress()
     private var statusIndex = WatchStatusIndex()
+    /// `state.continueWatching`. It's replaced only when the list changes, so screens that show it
+    /// aren't redrawn for unrelated progress.
+    public private(set) var continueWatching: [WatchRecord] = []
+    /// `UpNext.homeSeeds(in: state)`, kept the same way. A playback checkpoint rarely changes it.
+    public private(set) var upNextSeeds: [UpNext.Seed] = []
     public var error: String?
-    /// Increments on every committed change, so a sync can tell whether state moved underneath it.
-    @ObservationIgnored public private(set) var revision = 0
     @ObservationIgnored private let writer: WatchProgressWriter
     @ObservationIgnored private var pendingSave: (id: UUID, task: Task<Bool, Never>)?
     @ObservationIgnored private var writable = true
@@ -38,24 +54,32 @@ public final class WatchProgressController {
     }
 
     private nonisolated static func load(_ repository: WatchProgressRepository) throws -> (
-        state: WatchProgress, index: WatchStatusIndex, recovered: Bool
+        state: WatchProgress, summary: WatchProgressSummary, recovered: Bool
     ) {
         let loaded = try repository.load()
-        return (loaded.state, WatchStatusIndex(loaded.state), loaded.recovered)
+        return (loaded.state, WatchProgressSummary(loaded.state), loaded.recovered)
     }
 
     private func apply(
-        _ result: Result<(state: WatchProgress, index: WatchStatusIndex, recovered: Bool), Error>
+        _ result: Result<(state: WatchProgress, summary: WatchProgressSummary, recovered: Bool), Error>
     ) {
         switch result {
         case .success(let loaded):
             state = loaded.state
-            statusIndex = loaded.index
+            publish(loaded.summary, indexChanged: true)
             if loaded.recovered { error = "Watch progress was recovered from its last saved copy." }
         case .failure(let failure):
             writable = false
             error = failure.localizedDescription
         }
+    }
+
+    /// Replaces only the lookups that changed. A playback checkpoint changes `state` every time, but
+    /// usually leaves watched badges and Up Next alone, so posters and episode rows aren't redrawn.
+    private func publish(_ summary: WatchProgressSummary, indexChanged: Bool) {
+        if indexChanged { statusIndex = summary.index }
+        if summary.continueWatching != continueWatching { continueWatching = summary.continueWatching }
+        if summary.upNextSeeds != upNextSeeds { upNextSeeds = summary.upNextSeeds }
     }
 
     /// Returns once saved progress has been read.
@@ -87,15 +111,6 @@ public final class WatchProgressController {
                 media: media, videoID: videoID, subtitle: subtitle,
                 elapsed: update.elapsed, duration: update.duration, ended: update.ended)
         }
-    }
-
-    /// Replaces all progress with a synced result, unless a local change committed since `revision`.
-    public func applySynced(_ progress: WatchProgress, ifRevision revision: Int) async -> Bool {
-        await commit { proposed in
-            guard self.revision == revision else { return false }
-            proposed = progress
-            return true
-        }.value
     }
 
     public func flush() async {
@@ -186,13 +201,14 @@ public final class WatchProgressController {
             if let proposed = await prepare() {
                 do {
                     try await self.writer.save(proposed)
-                    let committed = proposed
-                    let index = await Task.detached(priority: .utility) {
-                        WatchStatusIndex(committed)
+                    // Commits run one at a time, so the index compared here is the one being replaced.
+                    let committed = proposed, previous = self.statusIndex
+                    let (summary, indexChanged) = await Task.detached(priority: .utility) {
+                        let summary = WatchProgressSummary(committed)
+                        return (summary, summary.index != previous)
                     }.value
                     self.state = proposed
-                    self.statusIndex = index
-                    self.revision += 1
+                    self.publish(summary, indexChanged: indexChanged)
                     success = true
                 } catch { self.error = error.localizedDescription }
             }

@@ -19,8 +19,8 @@ final class DownloadSessionDelegate: NSObject, URLSessionDownloadDelegate, @unch
             rejected.insert(downloadTask.taskIdentifier)
             let after = response?.value(forHTTPHeaderField: "Retry-After")
             downloadTask.cancel()
-            DispatchQueue.main.async {
-                DownloadManager.shared.receiveHTTPFailure(key, status: status, code: 0, retryAfter: after)
+            deliver { manager in
+                manager.receiveHTTPFailure(key, status: status, code: 0, retryAfter: after)
             }
             return
         }
@@ -33,8 +33,8 @@ final class DownloadSessionDelegate: NSObject, URLSessionDownloadDelegate, @unch
             DownloadPolicy.totalBytes(
                 contentRange: response?.value(forHTTPHeaderField: "Content-Range"),
                 contentLength: response?.expectedContentLength ?? -1) ?? totalBytesExpectedToWrite
-        DispatchQueue.main.async {
-            DownloadManager.shared.receiveProgress(
+        deliver { manager in
+            manager.receiveProgress(
                 key, written: totalBytesWritten, expected: total, etag: etag, modified: modified)
         }
     }
@@ -43,8 +43,8 @@ final class DownloadSessionDelegate: NSObject, URLSessionDownloadDelegate, @unch
         expectedTotalBytes: Int64
     ) {
         guard let key = DownloadTaskKey(downloadTask.taskDescription) else { return }
-        DispatchQueue.main.async {
-            DownloadManager.shared.receiveResumed(key, offset: fileOffset, total: expectedTotalBytes)
+        deliver { manager in
+            manager.receiveResumed(key, offset: fileOffset, total: expectedTotalBytes)
         }
     }
     func urlSession(
@@ -54,8 +54,8 @@ final class DownloadSessionDelegate: NSObject, URLSessionDownloadDelegate, @unch
             !rejected.contains(downloadTask.taskIdentifier)
         else { return }
         guard let response = downloadTask.response as? HTTPURLResponse else {
-            DispatchQueue.main.async {
-                DownloadManager.shared.receiveHTTPFailure(
+            deliver { manager in
+                manager.receiveHTTPFailure(
                     key, status: nil, code: NSURLErrorBadServerResponse, retryAfter: nil)
             }
             return
@@ -64,8 +64,8 @@ final class DownloadSessionDelegate: NSObject, URLSessionDownloadDelegate, @unch
         if status != 200 && status != 206 {
             let after = response.value(forHTTPHeaderField: "Retry-After")
             rejected.insert(downloadTask.taskIdentifier)
-            DispatchQueue.main.async {
-                DownloadManager.shared.receiveHTTPFailure(key, status: status, code: 0, retryAfter: after)
+            deliver { manager in
+                manager.receiveHTTPFailure(key, status: status, code: 0, retryAfter: after)
             }
             return
         }
@@ -79,14 +79,14 @@ final class DownloadSessionDelegate: NSObject, URLSessionDownloadDelegate, @unch
                     mime: response.mimeType, prefix: DownloadFiles.prefix(location))
             } catch DownloadFailure.unsupported {
                 rejected.insert(downloadTask.taskIdentifier)
-                DispatchQueue.main.async { DownloadManager.shared.receiveRejection(key, status: status) }
+                deliver { manager in manager.receiveRejection(key, status: status) }
                 return
             } catch {
                 rejected.insert(downloadTask.taskIdentifier)
                 let code =
                     error is HTTPDownloadError ? NSURLErrorBadServerResponse : NSURLErrorNetworkConnectionLost
-                DispatchQueue.main.async {
-                    DownloadManager.shared.receiveHTTPFailure(key, status: nil, code: code, retryAfter: nil)
+                deliver { manager in
+                    manager.receiveHTTPFailure(key, status: nil, code: code, retryAfter: nil)
                 }
                 return
             }
@@ -101,10 +101,10 @@ final class DownloadSessionDelegate: NSObject, URLSessionDownloadDelegate, @unch
                     contentLength: response.expectedContentLength) : nil
             let receipt = DownloadReceipt(
                 location: destination, status: status, mime: response.mimeType, total: total)
-            DispatchQueue.main.async { DownloadManager.shared.receiveCompletion(key, receipt: receipt) }
+            deliver { manager in manager.receiveCompletion(key, receipt: receipt) }
         } catch {
-            DispatchQueue.main.async {
-                DownloadManager.shared.receiveFailure(key, code: NSURLErrorCannotWriteToFile, resumeData: nil)
+            deliver { manager in
+                manager.receiveFailure(key, code: NSURLErrorCannotWriteToFile, resumeData: nil)
             }
         }
     }
@@ -117,21 +117,47 @@ final class DownloadSessionDelegate: NSObject, URLSessionDownloadDelegate, @unch
         let after = response?.value(forHTTPHeaderField: "Retry-After")
         let data = (error as NSError).userInfo[NSURLSessionDownloadTaskResumeData] as? Data
         let code = (error as NSError).code
-        DispatchQueue.main.async {
-            DownloadManager.shared.receiveHTTPFailure(
+        deliver { manager in
+            manager.receiveHTTPFailure(
                 key, status: status, code: code, retryAfter: after, resumeData: data)
         }
     }
     func urlSession(_ session: URLSession, taskIsWaitingForConnectivity task: URLSessionTask) {
         guard let key = DownloadTaskKey(task.taskDescription) else { return }
-        DispatchQueue.main.async { DownloadManager.shared.receiveWaiting(key) }
+        deliver { manager in manager.receiveWaiting(key) }
     }
     func urlSessionDidFinishEvents(forBackgroundURLSession session: URLSession) {
-        DispatchQueue.main.async { DownloadManager.shared.finishBackgroundEvents() }
+        deliver { manager in manager.finishBackgroundEvents() }
+    }
+
+    /// Hands an event to the download manager on the main actor. Events must arrive in the order
+    /// URLSession sent them (progress before completion), so this uses the main queue's FIFO order;
+    /// separate `Task`s would not promise that.
+    private func deliver(_ event: @escaping @MainActor @Sendable (DownloadManager) -> Void) {
+        DispatchQueue.main.async { event(DownloadManager.shared) }
     }
 }
 
 @MainActor final class DownloadAppDelegate: NSObject, UIApplicationDelegate {
+    func application(
+        _ application: UIApplication, supportedInterfaceOrientationsFor window: UIWindow?
+    ) -> UIInterfaceOrientationMask {
+        OrientationLock.mask
+    }
+
+    /// A display connected by cable gets the scene delegate that lets the player show its video there.
+    /// Other screens get an empty configuration, which SwiftUI fills in with its own delegate.
+    func application(
+        _ application: UIApplication, configurationForConnecting connectingSceneSession: UISceneSession,
+        options: UIScene.ConnectionOptions
+    ) -> UISceneConfiguration {
+        let configuration = UISceneConfiguration(name: nil, sessionRole: connectingSceneSession.role)
+        if connectingSceneSession.role == .windowExternalDisplayNonInteractive {
+            configuration.delegateClass = ExternalDisplaySceneDelegate.self
+        }
+        return configuration
+    }
+
     func application(
         _ application: UIApplication, handleEventsForBackgroundURLSession identifier: String,
         completionHandler: @escaping () -> Void

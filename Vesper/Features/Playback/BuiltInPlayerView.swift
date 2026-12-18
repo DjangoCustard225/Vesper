@@ -25,10 +25,11 @@ struct BuiltInPlayerView: View {
     @State private var intro = IntroSkipController()
     private var introLookupID: String { request.id.uuidString + ":" + String(request.introSkippingEnabled()) }
 
-    // Both are derived from the playback clock in PlaybackMilestoneWatcher, so the player body
+    // These are derived from the playback clock in PlaybackMilestoneWatcher, so the player body
     // redraws only when they change, not on every clock tick.
-    @State private var introTarget: Double?
+    @State private var skipTarget: SegmentSkip?
     @State private var offersNextEpisode = false
+    @State private var postCreditsAhead = false
 
     private var introSkipAllowed: Bool {
         request.introSkippingEnabled() && !request.isLive && applicationActive
@@ -68,12 +69,14 @@ struct BuiltInPlayerView: View {
                 .background {
                     PlaybackMilestoneWatcher(
                         controller: controller,
-                        introSegment: introSkipAllowed ? intro.segment : nil,
+                        segments: request.isLive ? nil : intro.segments, skipAllowed: introSkipAllowed,
                         upNextAvailable: nextEpisode != nil && request.onNextEpisode != nil
                             && !request.isLive,
-                        introTarget: $introTarget, offersNextEpisode: $offersNextEpisode)
+                        skipTarget: $skipTarget, offersNextEpisode: $offersNextEpisode,
+                        postCreditsAhead: $postCreditsAhead)
                 }
                 .accessibilityAction(named: "Show or hide playback controls") { toggleControls() }
+                .background { keyboardShortcuts }
                 .onPreferenceChange(PlaybackControlFrames.self) { controlFrames = $0 }
                 .onChange(of: videoSize) { _, _ in controller.endBoost() }
         }
@@ -89,6 +92,7 @@ struct BuiltInPlayerView: View {
             wasBoosting, isBoosting in
             !wasBoosting && isBoosting
         }
+        .onChange(of: controller.error != nil) { _, failed in if failed { Haptics.play(.error) } }
         .onChange(of: controller.hasEnded) { _, ended in if ended { revealControls() } }
         .onChange(of: offersNextEpisode) { _, offered in if offered { revealControls() } }
         .task(id: request.id) {
@@ -103,17 +107,20 @@ struct BuiltInPlayerView: View {
         }
         .task(id: introLookupID) {
             guard request.introSkippingEnabled(), !request.isLive else { intro.cancel(); return }
-            await intro.load(request.loadIntroSegment)
+            await intro.load(request.loadSegments)
         }
         .onChange(of: controller.error) { _, error in if error != nil { adjustments.restoreBrightness() } }
         .onAppear {
             applicationActive = UIApplication.shared.applicationState == .active
             if applicationActive { revealControls() }
+            ExternalDisplay.shared.show(controller)
         }
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.willResignActiveNotification)) {
             _ in
             applicationActive = false
-            prepareForBackground()
+            // The AirPlay list can make the app inactive while it is open. Hiding the controls then
+            // would remove the button that opened it, and the list would close with it.
+            if showingOptions { controller.endBoost() } else { prepareForBackground() }
         }
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.didEnterBackgroundNotification)) {
             _ in
@@ -138,6 +145,7 @@ struct BuiltInPlayerView: View {
         .onDisappear {
             intro.cancel()
             hideTask?.cancel()
+            ExternalDisplay.shared.hide(controller)
             controller.stop()
             adjustments.restoreBrightness()
         }
@@ -173,6 +181,15 @@ struct BuiltInPlayerView: View {
                 .allowsHitTesting(false).accessibilityHidden(true)
             AetherVideoSurface(controller: controller).ignoresSafeArea()
                 .allowsHitTesting(false).accessibilityHidden(true)
+            if let screen = controller.externalScreen, controller.error == nil {
+                // The video is on a TV or display, so this screen says where, under the controls.
+                VStack(spacing: 10) {
+                    Image(systemName: "tv").font(.system(size: 44, weight: .light))
+                    Text("Playing on \(screen)").font(.headline)
+                }
+                .foregroundStyle(.white.opacity(0.7)).multilineTextAlignment(.center).padding(24)
+                .allowsHitTesting(false).transition(.opacity)
+            }
             if controlsVisible, controller.error == nil {
                 Color.black.opacity(0.2).ignoresSafeArea().allowsHitTesting(false)
                     .transition(.opacity)
@@ -182,24 +199,41 @@ struct BuiltInPlayerView: View {
             } else if controlsVisible {
                 controls(size: size, videoCenter: videoCenter).transition(.opacity)
             }
-            if introTarget != nil {
+            if let skipTarget {
                 VStack {
                     Spacer()
                     HStack {
                         Button {
-                            guard let target = introTarget else { return }
+                            Haptics.play(.medium)
                             controller.endBoost()
-                            controller.seek(fraction: target)
+                            controller.seek(fraction: skipTarget.fraction)
                             revealControls()
                         } label: {
-                            Label("Skip Intro", systemImage: "forward.end.fill")
-                                .font(.subheadline.weight(.semibold))
-                                .padding(.horizontal, 16).padding(.vertical, 12)
+                            Label(
+                                skipTarget.kind == .recap ? "Skip Recap" : "Skip Intro",
+                                systemImage: "forward.end.fill"
+                            )
+                            .font(.subheadline.weight(.semibold))
+                            .padding(.horizontal, 16).padding(.vertical, 12)
                         }.buttonStyle(.plain).glassEffect(.regular.interactive(), in: .capsule)
                             .playbackControl()
                         Spacer()
                     }
                 }.padding(.horizontal, 24).padding(.bottom, 76)
+            } else if postCreditsAhead, controller.error == nil, !controller.hasEnded {
+                // A movie with a scene after the credits: a quiet note, so nobody leaves too early.
+                VStack {
+                    Spacer()
+                    HStack {
+                        Label("Scene after the credits", systemImage: "popcorn")
+                            .font(.subheadline.weight(.semibold))
+                            .padding(.horizontal, 16).padding(.vertical, 12)
+                            .glassEffect(.regular, in: .capsule)
+                        Spacer()
+                    }
+                }
+                .padding(.horizontal, 24).padding(.bottom, 76)
+                .allowsHitTesting(false).transition(.opacity)
             }
             if controller.isBoosting {
                 VStack {
@@ -214,7 +248,11 @@ struct BuiltInPlayerView: View {
 
     private func gestureSurface<Content: View>(_ content: Content) -> some View {
         content.contentShape(Rectangle())
-            .onTapGesture { toggleControls() }
+            .onTapGesture(coordinateSpace: .global) { location in
+                // A tap on a control that UIKit draws, such as AirPlay, also reaches this surface.
+                guard !controlFrames.contains(where: { $0.contains(location) }) else { return }
+                toggleControls()
+            }
     }
 
     private var gesturesEnabled: Bool {
@@ -269,25 +307,18 @@ struct BuiltInPlayerView: View {
                         }
                     }.shadow(color: .black.opacity(0.6), radius: 8).frame(maxWidth: .infinity).padding(
                         .top, 6)
-                    Color.clear.frame(width: 48, height: 48).accessibilityHidden(true)
+                    AirPlayButton(presented: optionsPresented).frame(width: 48, height: 48)
+                        .glassEffect(.clear.interactive(), in: .circle).playbackControl()
                 }
                 Spacer(minLength: 16)
                 VStack(spacing: 12) {
                     HStack {
-                        if introTarget == nil, offersNextEpisode, let nextEpisode {
+                        if skipTarget == nil, offersNextEpisode, let nextEpisode {
                             upNextButton(nextEpisode).playbackControl()
                         }
                         Spacer()
-                        PlaybackSettingsMenu(menu: settingsMenu()) { presented in
-                            showingOptions = presented
-                            if presented {
-                                controller.endBoost()
-                                revealControls()
-                            } else {
-                                scheduleHide()
-                            }
-                        }
-                        .frame(width: 44, height: 44).playbackControl()
+                        PlaybackSettingsMenu(menu: settingsMenu(), presentationChanged: optionsPresented)
+                            .frame(width: 44, height: 44).playbackControl()
                     }
                     timeline.playbackControl()
                 }
@@ -298,9 +329,11 @@ struct BuiltInPlayerView: View {
                 transportButton(
                     "Back 10 seconds", symbol: "gobackward.10", enabled: controller.isSeekable
                 ) {
+                    Haptics.play(.light)
                     controller.skip(seconds: -10)
                 }
                 Button {
+                    Haptics.play(.light)
                     controller.togglePlayback()
                     revealControls()
                 } label: {
@@ -320,6 +353,7 @@ struct BuiltInPlayerView: View {
                 transportButton(
                     "Forward 10 seconds", symbol: "goforward.10", enabled: controller.isSeekable
                 ) {
+                    Haptics.play(.light)
                     controller.skip(seconds: 10)
                 }
             }.position(videoCenter)
@@ -367,6 +401,22 @@ struct BuiltInPlayerView: View {
             })
     }
 
+    /// Hardware keyboard controls, present whether or not the on-screen controls are showing:
+    /// Space plays or pauses, and the arrow keys skip 10 seconds.
+    private var keyboardShortcuts: some View {
+        Group {
+            Button("Play or Pause") {
+                controller.togglePlayback()
+                revealControls()
+            }.keyboardShortcut(.space, modifiers: [])
+            Button("Back 10 Seconds") { controller.skip(seconds: -10) }
+                .keyboardShortcut(.leftArrow, modifiers: []).disabled(!controller.isSeekable)
+            Button("Forward 10 Seconds") { controller.skip(seconds: 10) }
+                .keyboardShortcut(.rightArrow, modifiers: []).disabled(!controller.isSeekable)
+        }
+        .opacity(0).allowsHitTesting(false).accessibilityHidden(true)
+    }
+
     private func settingsMenu() -> UIMenu {
         let speed = UIMenu(
             title: "Playback speed", image: UIImage(systemName: "speedometer"), options: .singleSelection,
@@ -382,6 +432,7 @@ struct BuiltInPlayerView: View {
                 title: "Audio", image: UIImage(systemName: "waveform"), options: .singleSelection,
                 children: controller.audioTracks.map { track in
                     settingsAction(track.name, selected: controller.selectedAudio == track.id) {
+                        Haptics.play(.selection)
                         controller.selectAudio(track.id)
                     }
                 })
@@ -389,11 +440,13 @@ struct BuiltInPlayerView: View {
             title: "Subtitles", image: UIImage(systemName: "captions.bubble"), options: .singleSelection,
             children: [
                 settingsAction("Off", selected: controller.selectedSubtitle == -1) {
+                    Haptics.play(.selection)
                     controller.selectSubtitle(-1)
                 }
             ]
                 + controller.subtitleTracks.map { track in
                     settingsAction(track.name, selected: controller.selectedSubtitle == track.id) {
+                        Haptics.play(.selection)
                         controller.selectSubtitle(track.id)
                     }
                 })
@@ -441,8 +494,10 @@ struct BuiltInPlayerView: View {
             Image(systemName: "play.slash").font(.largeTitle)
             Text("Unable to play").font(.title2.bold())
             Text(message).font(.body).foregroundStyle(.secondary).multilineTextAlignment(.center)
-            Button("Try again") { switchPlayer(.aether) }.buttonStyle(.glassProminent).foregroundStyle(
-                .black)
+            Button("Try again") {
+                // Reopen here, where it was; only if the player can't is the source fetched again.
+                if controller.retry() { revealControls() } else { switchPlayer(.aether) }
+            }.buttonStyle(.glassProminent).foregroundStyle(.black)
             if players.contains(where: { !$0.isInternal }) {
                 Menu("Open in another player") {
                     ForEach(players.filter { !$0.isInternal }) { player in
@@ -476,6 +531,17 @@ struct BuiltInPlayerView: View {
         }.buttonStyle(.plain).glassEffect(.clear.interactive(), in: .circle)
             .disabled(!enabled).opacity(enabled ? 1 : 0.35).accessibilityLabel(title)
             .playbackControl()
+    }
+
+    /// The settings menu or the AirPlay list opened or closed. Controls stay up while either is open.
+    private func optionsPresented(_ presented: Bool) {
+        showingOptions = presented
+        if presented {
+            controller.endBoost()
+            revealControls()
+        } else {
+            scheduleHide()
+        }
     }
 
     private func toggleControls() {
@@ -527,20 +593,30 @@ struct BuiltInPlayerView: View {
 /// Reads the playback clock in its own view so clock ticks redraw only this, not the player.
 private struct PlaybackMilestoneWatcher: View {
     let controller: AetherPlaybackController
-    let introSegment: IntroSegment?
+    let segments: PlaybackSegments?
+    /// Skip buttons are held back while scrubbing, in menus or in Picture in Picture.
+    let skipAllowed: Bool
     let upNextAvailable: Bool
-    @Binding var introTarget: Double?
+    @Binding var skipTarget: SegmentSkip?
     @Binding var offersNextEpisode: Bool
+    @Binding var postCreditsAhead: Bool
 
     var body: some View {
-        let target = introSegment?.seekFraction(in: controller.timeline)
+        let timeline = controller.timeline
+        let skip = skipAllowed ? segments?.skip(in: timeline) : nil
         let offers =
-            upNextAvailable && UpNext.shouldOffer(timeline: controller.timeline, ended: controller.hasEnded)
+            upNextAvailable
+            && UpNext.shouldOffer(
+                timeline: timeline, ended: controller.hasEnded,
+                creditsStart: segments?.creditsStart(in: timeline))
+        let postCredits = segments?.announcesPostCredits(in: timeline) ?? false
         Color.clear.accessibilityHidden(true)
-            .onChange(of: target, initial: true) { _, value in if introTarget != value { introTarget = value }
-            }
+            .onChange(of: skip, initial: true) { _, value in if skipTarget != value { skipTarget = value } }
             .onChange(of: offers, initial: true) { _, value in
                 if offersNextEpisode != value { offersNextEpisode = value }
+            }
+            .onChange(of: postCredits, initial: true) { _, value in
+                if postCreditsAhead != value { postCreditsAhead = value }
             }
     }
 }
@@ -613,6 +689,7 @@ private struct PlayerScrubber: View {
     @GestureState private var dragging = false
     @State private var lastFraction: Double = 0
     @State private var committed = false
+    @State private var atEdge = false
 
     var body: some View {
         GeometryReader { geometry in
@@ -630,6 +707,10 @@ private struct PlayerScrubber: View {
                         guard isEnabled else { return }
                         committed = false
                         lastFraction = fraction(at: value.location.x, width: geometry.size.width)
+                        // A hard stop when a drag reaches the start or end, but not when it starts there.
+                        let edge = lastFraction == 0 || lastFraction == 1
+                        if edge, !atEdge, isEditing { Haptics.play(.limit) }
+                        atEdge = edge
                         onScrub(lastFraction)
                     }
                     .onEnded { value in

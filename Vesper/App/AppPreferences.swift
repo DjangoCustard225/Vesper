@@ -52,5 +52,13 @@ enum AppPreferenceStorage {
 
     static func removeRetiredPreferences(in defaults: UserDefaults = .standard) {
         defaults.removeObject(forKey: "automaticallyOpenLastStream")
+        // Folder sync was removed; forget its folder and state.
+        for key in [
+            "syncFolderBookmark", "syncFolderName", "syncDeviceID", "syncIncludesAddons", "syncLastDate",
+        ] {
+            defaults.removeObject(forKey: key)
+        }
+        try? FileManager.default.removeItem(
+            at: LibraryStorage.url.deletingLastPathComponent().appendingPathComponent("sync-state.json"))
     }
 }

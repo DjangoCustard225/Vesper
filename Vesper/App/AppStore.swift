@@ -6,6 +6,9 @@ import VesperCore
 final class AppStore {
     let downloads = DownloadManager.shared
     let client: AddonClient
+    /// Add-on title details, briefly, so a title page readied in the background opens without
+    /// asking the add-on again.
+    @ObservationIgnored private var addonDetails = ExpiringCache<MediaItem>(lifetime: 600, capacity: 60)
     @ObservationIgnored private let addonCache = ResponseCache(
         directory: AppStore.cacheDirectory.appendingPathComponent("Addons"))
     @ObservationIgnored private let tmdbCache = ResponseCache(
@@ -47,6 +50,10 @@ final class AppStore {
     @ObservationIgnored private let ratingsClient = MDBListClient(
         cache: ResponseCache(
             directory: AppStore.cacheDirectory.appendingPathComponent("MDBList"), byteLimit: 4 * 1024 * 1024))
+    @ObservationIgnored private let posterClient = FanartClient(
+        cache: ResponseCache(
+            directory: AppStore.cacheDirectory.appendingPathComponent("FanartPosters"),
+            byteLimit: 4 * 1024 * 1024))
     @ObservationIgnored private let introClient = IntroDBClient(
         cache: ResponseCache(
             directory: AppStore.cacheDirectory.appendingPathComponent("IntroDB")))
@@ -87,19 +94,34 @@ final class AppStore {
     }
     private(set) var isClearingCache = false
     private(set) var library = LibraryState() {
-        didSet { savedTitles = TitleIndex(library.items) }
+        didSet {
+            savedTitles = TitleIndex(library.items)
+            libraryRevision &+= 1
+        }
     }
+    /// Changes whenever the library does, so a screen can tell without comparing every title.
+    private(set) var libraryRevision = 0
     /// Answers "is this saved?" for bookmark buttons without scanning the library.
     private var savedTitles = TitleIndex<MediaItem>([])
     private let history = WatchProgressController(
         repository: WatchProgressStorage.repository, loadInBackground: true)
     let trakt = TraktStore()
-    let folderSync = FolderSync()
     let simkl = SimklStore()
+
+    /// Set once the setup flow is finished. Until then, and whenever TMDB or fanart.tv is
+    /// disconnected, the app shows setup in place of everything else.
+    private(set) var setupFinished = UserDefaults.standard.bool(forKey: "setupFinished")
+    var needsSetup: Bool { !setupFinished || tmdbCredential == nil || fanartKey == nil }
+
+    func finishSetup() {
+        guard tmdbCredential != nil, fanartKey != nil else { return }
+        UserDefaults.standard.set(true, forKey: "setupFinished")
+        setupFinished = true
+    }
 
     var activeTrackingService: TrackingService = TrackingService.current {
         didSet {
-            UserDefaults.standard.set(activeTrackingService.rawValue, forKey: "activeTrackingService")
+            UserDefaults.standard.set(activeTrackingService.rawValue, forKey: TrackingService.preferenceKey)
             trakt.pauseTracking()
             simkl.pause()
             Task { await resumeTrakt() }
@@ -107,6 +129,10 @@ final class AppStore {
     }
 
     var watchProgress: WatchProgress { history.state }
+    /// Worked out once per change; reading it doesn't redraw a screen for unrelated progress.
+    var continueWatching: [WatchRecord] { history.continueWatching }
+    /// The shows Up Next is drawn from, newest activity first.
+    var upNextSeeds: [UpNext.Seed] { history.upNextSeeds }
 
     func isWatched(_ item: MediaItem, episode: Episode? = nil) -> Bool {
         history.isWatched(item, episode: episode)
@@ -127,13 +153,22 @@ final class AppStore {
     }
     var incomingAddon: String?
     var showInstall = false
-    /// Add-ons from another device's sync file that include ones not installed here. Anyone who can
-    /// write to the sync folder could add an add-on, so new ones wait for approval.
-    private(set) var pendingSyncedAddons: [InstalledAddon]?
     private(set) var tmdbCredential: String?
     private(set) var mdblistKey: String?
+    /// The fanart.tv key title pages use to look for posters.
+    private(set) var fanartKey: String?
+    @ObservationIgnored private var preparedTitlePages: Set<String> = []
+    /// What title pages load, kept in memory for a while. A page readied in the background, or opened
+    /// again, then has it at once instead of after a round of cache reads.
+    @ObservationIgnored private var artworkMemory = ExpiringCache<DetailArtwork>(
+        lifetime: 1800, capacity: 120)
+    @ObservationIgnored private var enrichmentMemory = ExpiringCache<MetadataEnrichment>(
+        lifetime: 1800, capacity: 120)
+    @ObservationIgnored private var episodeMemory = ExpiringCache<[Episode]>(lifetime: 1800, capacity: 60)
+    /// Related titles fetched while readying a title page, so its Related row is there as it opens.
+    @ObservationIgnored private var relatedMemory = ExpiringCache<[MediaItem]>(lifetime: 1800, capacity: 60)
     /// Whether a SubDL key is saved, for the Settings status. The key itself is read when needed.
-    var subdlConfigured = false
+    private(set) var subdlConfigured = false
     private(set) var tvdbCredentials: TVDBCredentials?
     private(set) var tvdbRevision = UUID()
     @ObservationIgnored private var tvdbClient: TVDBClient
@@ -196,6 +231,10 @@ final class AppStore {
         subdlConfigured = ((try? keychain.load(.subdlAPIKey)) ?? nil) != nil
         do { mdblistKey = try keychain.load(.mdblistKey) } catch {
             mdblistKey = nil
+            localStorageError = error.localizedDescription
+        }
+        do { fanartKey = try keychain.load(.fanartKey) } catch {
+            fanartKey = nil
             localStorageError = error.localizedDescription
         }
         do { tvdbCredentials = try keychain.load(.tvdbCredentials) } catch {
@@ -371,22 +410,16 @@ final class AppStore {
         addonsWritable = true
     }
 
-    /// Add-ons in `synced` that aren't installed here.
-    func newSyncedAddons(in synced: [InstalledAddon]) -> [InstalledAddon] {
+    /// Adds the add-ons from a backup that aren't installed here, after the installed ones, and
+    /// returns how many were added.
+    func importAddons(_ imported: [InstalledAddon]) throws -> Int {
+        try requireReadableAddons()
         let installed = Set(addons.map(\.manifestURL))
-        return synced.filter { !installed.contains($0.manifestURL) }
-    }
-
-    func acceptSyncedAddons() {
-        if let pending = pendingSyncedAddons { saveAddons(pending) }
-        pendingSyncedAddons = nil
-    }
-
-    /// Keeps this device's add-ons and stops syncing them here, so declining doesn't remove the new
-    /// add-ons from the other devices.
-    func declineSyncedAddons() {
-        pendingSyncedAddons = nil
-        folderSync.includesAddons = false
+        let added = imported.filter { !AddonPolicy.isCinemeta($0) && !installed.contains($0.manifestURL) }
+        var seen = Set<URL>()
+        let unique = added.filter { seen.insert($0.manifestURL).inserted }
+        if !unique.isEmpty { saveAddons(addons + unique) }
+        return unique.count
     }
 
     private func saveAddons(_ updated: [InstalledAddon]) {
@@ -424,6 +457,49 @@ final class AppStore {
         return try? await ratingsClient.ratings(for: title, key: key)
     }
 
+    // MARK: - fanart.tv posters
+
+    func saveFanartKey(_ input: String) async throws {
+        let key = try FanartClient.normalizedKey(input)
+        // Verify before replacing a working saved key.
+        try await FanartClient().validate(key: key)
+        try Task.checkCancellation()
+        try SecureStorage.save(key, for: .fanartKey)
+        fanartKey = key
+    }
+
+    /// How fanart.tv knows a title, or nil without a key or a usable ID.
+    private func fanartTitle(for item: MediaItem, details: MetadataEnrichment?) -> FanartTitle? {
+        guard fanartKey != nil else { return nil }
+        return FanartTitle(
+            type: item.type, tmdbID: details?.tmdbID ?? item.tmdbID,
+            imdbID: MediaIdentity.validIMDb(details?.imdbID) ?? MediaIdentity.validIMDb(item.imdbID)
+                ?? MediaIdentity.validIMDb(item.id),
+            tvdbID: details?.tvdbID ?? details?.externalTVDBID ?? MediaIdentity.tvdbID(item))
+    }
+
+    /// fanart.tv's textless posters for a title, most liked first.
+    private func fanartPosters(_ title: FanartTitle?) async -> [String] {
+        guard let title, let key = fanartKey else { return [] }
+        return (try? await posterClient.posters(for: title, key: key)) ?? []
+    }
+
+    // MARK: - SubDL subtitles
+
+    func saveSubDLKey(_ input: String) async throws {
+        let key = input.trimmingCharacters(in: .whitespacesAndNewlines)
+        // Verify before replacing a working saved key.
+        try await SubDLClient(key: key).validate()
+        try Task.checkCancellation()
+        try SecureStorage.save(key, for: .subdlAPIKey)
+        subdlConfigured = true
+    }
+
+    func removeSubDLKey() throws {
+        try SecureStorage.delete(.subdlAPIKey)
+        subdlConfigured = false
+    }
+
     // MARK: - TMDB credentials and cache lifecycle
 
     func saveTMDBCredential(_ input: String) async throws {
@@ -440,14 +516,35 @@ final class AppStore {
         home.cancel()
     }
 
-    func removeTMDBCredential() throws {
-        try SecureStorage.delete(.tmdbCredential)
-        tmdbCredential = nil
-        let previous = tmdbClient
-        tmdbClient = TMDBClient(cache: tmdbCache)
-        Task { await previous.invalidate() }
-        tmdbRevision = UUID()
-        home.cancel()
+    /// Picks up keys that sync saved from another device. They were verified there, so they're
+    /// used as they are.
+    func reloadCredentials() {
+        let keychain = SecureStorage.snapshot()
+        // The saved value, which may be none, or nil if it couldn't be read.
+        func stored<Value>(_ key: SecureStorage.Key<Value>) -> Value?? {
+            do { return .some(try keychain.load(key)) } catch { return .none }
+        }
+        if case .some(let credential) = stored(.tmdbCredential), credential != tmdbCredential {
+            let previous = tmdbClient
+            tmdbClient = TMDBClient(cache: tmdbCache)
+            tmdbCredential = credential
+            tmdbRevision = UUID()
+            home.cancel()
+            Task { await previous.invalidate() }
+        }
+        if case .some(let key) = stored(.fanartKey), key != fanartKey { fanartKey = key }
+        if case .some(let key) = stored(.mdblistKey), key != mdblistKey { mdblistKey = key }
+        if case .some(let key) = stored(.subdlAPIKey) { subdlConfigured = key != nil }
+        if case .some(let credentials) = stored(.tvdbCredentials), credentials != tvdbCredentials {
+            tvdbCredentialRequest = UUID()
+            let previous = tvdbClient
+            tvdbClient = TVDBClient(cache: tvdbCache)
+            tvdbCredentials = credentials
+            tvdbRevision = UUID()
+            Task { await previous.invalidate() }
+        }
+        NZBFinderService.shared.reload()
+        UsenetService.shared.reload()
     }
 
     func saveTVDBCredentials(apiKey: String, pin: String) async throws {
@@ -512,6 +609,8 @@ final class AppStore {
         tmdbClient = TMDBClient(cache: tmdbCache)
         tvdbRevision = UUID()
         var failed = false
+        addonDetails.removeAll()
+        forgetTitlePages()
         do { try await client.clearCache() } catch { failed = true }
         do { try await previous.clearCache() } catch { failed = true }
         do { try await previousTVDB.clearCache() } catch { failed = true }
@@ -519,6 +618,7 @@ final class AppStore {
         do { try await detailPosters.clearCache() } catch { failed = true }
         do { try await introClient.clearCache() } catch { failed = true }
         do { try await ratingsClient.clearCache() } catch { failed = true }
+        do { try await posterClient.clearCache() } catch { failed = true }
         await ArtworkPipeline.shared.clearCache()
         cacheVersions = [:]
         tmdbRevision = UUID()
@@ -528,6 +628,7 @@ final class AppStore {
 
     func metadataDidRefresh(_ update: MetadataUpdate) {
         guard !isClearingCache else { return }
+        forgetTitlePages()
         pendingCacheUpdates.insert(update.cacheID)
         cacheUpdateTask?.cancel()
         cacheUpdateTask = Task {
@@ -547,15 +648,24 @@ final class AppStore {
     }
     // MARK: - Metadata access
 
-    func introSegment(for media: MediaItem, video: VideoSelection, knownEpisodes: [Episode]) async throws
-        -> IntroSegment?
+    /// IntroDB timings for what's about to play: intro, recap and credits for an episode, credits
+    /// and any scene after them for a movie.
+    func playbackSegments(for media: MediaItem, video: VideoSelection, knownEpisodes: [Episode]) async throws
+        -> PlaybackSegments?
     {
-        guard showSkipIntro, !isClearingCache, media.type == "series",
-            let current = UpNext.currentEpisode(
-                media: media, videoID: video.id, episode: video.episode,
-                knownEpisodes: knownEpisodes + (media.videos ?? [])),
-            let season = current.season, let number = current.episode
-        else { return nil }
+        guard showSkipIntro, !isClearingCache, media.type == "series" || media.type == "movie" else {
+            return nil
+        }
+        var position: (season: Int, episode: Int)?
+        if media.type == "series" {
+            guard
+                let current = UpNext.currentEpisode(
+                    media: media, videoID: video.id, episode: video.episode,
+                    knownEpisodes: knownEpisodes + (media.videos ?? [])),
+                let season = current.season, let number = current.episode
+            else { return nil }
+            position = (season, number)
+        }
         let revision = metadataConfigurationRevision
         var identified = media
         if MediaIdentity.validIMDb(media.imdbID) == nil, MediaIdentity.validIMDb(media.id) == nil,
@@ -564,18 +674,19 @@ final class AppStore {
             identified = details.applying(to: media)
         }
         guard let imdb = MediaIdentity.validIMDb(identified.imdbID) ?? MediaIdentity.validIMDb(identified.id),
-            let episode = IntroEpisode(imdbID: imdb, season: season, episode: number)
+            let lookup = position.map({ IntroEpisode(imdbID: imdb, season: $0.season, episode: $0.episode) })
+                ?? IntroEpisode(movieIMDbID: imdb)
         else { return nil }
         try Task.checkCancellation()
         guard showSkipIntro, !isClearingCache, revision == metadataConfigurationRevision else {
             throw CancellationError()
         }
-        let segment = try await introClient.segment(for: episode)
+        let segments = try await introClient.segments(for: lookup)
         try Task.checkCancellation()
         guard showSkipIntro, !isClearingCache, revision == metadataConfigurationRevision else {
             throw CancellationError()
         }
-        return segment
+        return segments
     }
 
     func identifiedItems(_ items: [MediaItem], resolveUnknown: Bool = true) async -> [MediaItem] {
@@ -609,34 +720,187 @@ final class AppStore {
         return result
     }
 
+    /// The header artwork for a title page, already downloaded, so the page shows it at once and
+    /// never swaps one picture for another.
     func detailArtwork(
-        for item: MediaItem, onBackdrop: @MainActor (DetailArtwork) -> Void = { _ in }
+        for item: MediaItem, priority: ArtworkPriority = .visible
     ) async throws -> DetailArtwork {
         guard downloads.networkAvailable else { return downloads.offlineDetailArtwork(for: item) }
         guard hasMetadata(for: item), !isClearingCache else { return DetailArtwork() }
+        let memoryKey = titlePageKey(item)
+        if let artwork = artworkMemory.value(for: memoryKey) { return artwork }
         let revision = metadataConfigurationRevision
+        // A title that already carries an ID fanart.tv accepts is looked up there while TMDB loads.
+        let early = fanartTitle(for: item, details: nil)
+        let earlyLookup = Task { await fanartPosters(early) }
+        defer { earlyLookup.cancel() }
         let details = try await enrichedMetadata(for: item)
         try Task.checkCancellation()
         guard revision == metadataConfigurationRevision, !isClearingCache else { throw CancellationError() }
-        let backdrop = details?.backdropURL
-        if let backdrop { onBackdrop(DetailArtwork(backdropURL: backdrop)) }
-        var portrait = details?.textlessPosterURL
-        if let candidate = portrait {
+        let title = fanartTitle(for: item, details: details)
+        let fanart = title == early ? await earlyLookup.value : await fanartPosters(title)
+        // fanart.tv tags posters with no text, so its first is used as it is. TMDB's untagged posters
+        // often carry a title, so TMDB's is read for text first, from a smaller copy.
+        var portrait = fanart.first
+        if portrait == nil, let candidate = details?.textlessPosterURL {
             do {
-                let textless = try await detailPosters.isTextless(candidate)
-                if !textless { portrait = nil }
-            } catch is CancellationError { throw CancellationError() } catch { portrait = nil }
+                let copy = Self.tmdbCopy(of: candidate, width: 780)
+                if try await detailPosters.isTextless(copy) { portrait = candidate }
+            } catch is CancellationError { throw CancellationError() } catch {}
         }
         try Task.checkCancellation()
         guard revision == metadataConfigurationRevision, !isClearingCache else { throw CancellationError() }
+        // With no textless poster, the regular one is shown, title and all, and the page leaves out
+        // its own title. A wide backdrop cropped to a tall header shows too little of the scene.
         let artwork = DetailArtwork(
             textlessPosterURL: portrait,
-            backdropURL: details?.backdropURL)
+            backdropURL: details?.backdropURL,
+            titledPosterURL: details?.posterURL.map { Self.tmdbCopy(of: $0, width: 780) })
         downloads.rememberDetailArtwork(artwork, for: item)
+        artworkMemory.insert(artwork, for: memoryKey)
+        if let header = DownloadFiles.artworkURL(artwork.posterURL ?? artwork.backdropURL) {
+            _ = try? await ArtworkDataClient.shared.data(for: header, priority: priority)
+            try Task.checkCancellation()
+        }
         return artwork
     }
 
+    /// Readies the title pages someone is likely to open next, as a media server does when it
+    /// scans a library, so opening one shows its artwork straight away. Titles already readied
+    /// this session are skipped, and only a few are done at a time.
+    func prepareTitlePages(_ items: [MediaItem]) async {
+        var readied: [DetailLoadingController] = []
+        for item in items.prefix(6) {
+            guard !Task.isCancelled else { return }
+            guard let id = detailsCacheID(item) else { continue }
+            let key = id + metadataConfigurationRevision + String(fanartKey != nil)
+            // A page that opened takes its readied model, so the title is readied again next time.
+            guard !preparedTitlePages.contains(key) || !PreparedTitleModels.has(item.key) else { continue }
+            guard let artwork = try? await detailArtwork(for: item, priority: .prefetch) else { continue }
+            await HeaderArtworkDecode.prepare(artwork)
+            guard let model = await prepareTitleContent(item) else { continue }
+            preparedTitlePages.insert(key)
+            readied.append(model)
+        }
+        // Every page on screen can open whole before any of their rows' pictures are fetched.
+        for model in readied {
+            guard !Task.isCancelled else { return }
+            await prepareTitleRows(model)
+        }
+    }
+
+    /// Runs the title page's own loading once, so when it opens its details, episodes and logo are
+    /// already in the caches it reads and it can show at once.
+    private func prepareTitleContent(_ item: MediaItem) async -> DetailLoadingController? {
+        let model = DetailLoadingController(item: item)
+        let context = titlePageLoadingContext
+        if hasMetadata(for: item) {
+            await model.load(
+                context: context, metadata: { await self.metadata(for: $0) },
+                enrich: { try await self.enrichedMetadata(for: $0) })
+        } else {
+            await model.load(context: context, metadata: { await self.metadata(for: $0) })
+        }
+        guard !Task.isCancelled, model.error == nil else { return nil }
+        if model.media.type == "series" {
+            // Trakt answers per title and remembers it for five minutes, so the page skips the wait.
+            if activeTrackingService == .trakt {
+                await trakt.refreshWatchedEpisodes(for: model.media, history: history)
+            }
+            guard !Task.isCancelled else { return nil }
+            await model.selectInitialEpisode(history: watchProgress) { media, details, season in
+                if let details {
+                    return try await self.episodes(for: media, details: details, season: season)
+                }
+                return (media.videos ?? []).filter { $0.season == season }
+            }
+        }
+        if let logo = DownloadFiles.artworkURL(model.enrichment?.titleLogoURL) {
+            _ = try? await ArtworkPipeline.shared.image(for: logo, priority: .prefetch)
+        }
+        guard !Task.isCancelled else { return nil }
+        PreparedTitleModels.keep(model, for: item.key)
+        return model
+    }
+
+    /// Decodes the pictures a title page's first screen of rows shows: the cards from the episode the
+    /// page opens on, and the first Related posters.
+    private func prepareTitleRows(_ model: DetailLoadingController) async {
+        let episodes = model.episodes
+        let start =
+            model.initialEpisode.flatMap { episode in episodes.firstIndex { $0.id == episode.id } } ?? 0
+        let media = model.media
+        let episodeURLs = episodes.dropFirst(start).prefix(3).compactMap {
+            DownloadFiles.artworkURL($0.thumbnail ?? media.background ?? media.poster)
+        }
+        var posterURLs: [URL] = []
+        if let details = model.enrichment, details.tmdbID != nil {
+            let key = relatedKey(details)
+            var related = relatedMemory.value(for: key)
+            if related == nil, let page = try? await recommendations(for: details) {
+                related = MediaIdentity.unique(page.items)
+                if let related, !related.isEmpty { relatedMemory.insert(related, for: key) }
+            }
+            posterURLs = (related ?? []).prefix(6).compactMap { DownloadFiles.artworkURL($0.poster) }
+        }
+        let posterSize = ShelfPosterDecode.last
+        await withTaskGroup(of: Void.self) { group in
+            for url in Set(episodeURLs) {
+                group.addTask { _ = try? await ArtworkPipeline.shared.image(for: url, priority: .prefetch) }
+            }
+            for url in posterURLs {
+                group.addTask {
+                    _ = try? await ArtworkPipeline.shared.image(
+                        for: url, size: posterSize, priority: .prefetch)
+                }
+            }
+        }
+    }
+
+    private func relatedKey(_ details: MetadataEnrichment) -> String {
+        "\(details.mediaType):\(details.tmdbID ?? 0):\(tmdbRevision)"
+    }
+
+    /// Fetches a title page's Related titles as soon as its details arrive. Its row is built only as
+    /// it scrolls into view, which on a tall page started the request only once someone got there.
+    func prepareRelated(_ details: MetadataEnrichment) async {
+        guard details.tmdbID != nil, tmdbCredential != nil else { return }
+        let key = relatedKey(details)
+        guard relatedMemory.value(for: key) == nil, let page = try? await recommendations(for: details),
+            !Task.isCancelled
+        else { return }
+        let related = MediaIdentity.unique(page.items)
+        if !related.isEmpty { relatedMemory.insert(related, for: key) }
+    }
+
+    /// Related titles readied for a title page, if still in memory.
+    func rememberedRelated(_ details: MetadataEnrichment) -> [MediaItem]? {
+        relatedMemory.value(for: relatedKey(details))
+    }
+
+    /// What a title page's details were loaded under. A readied model loaded under another is not used.
+    var titlePageLoadingContext: String { metadataConfigurationRevision + addonRevision.uuidString }
+
+    /// The header artwork already worked out for a title, if it's still in memory.
+    func rememberedDetailArtwork(for item: MediaItem) -> DetailArtwork? {
+        guard downloads.networkAvailable, hasMetadata(for: item), !isClearingCache else { return nil }
+        return artworkMemory.value(for: titlePageKey(item))
+    }
+
+    /// A TMDB image at the given width. The text check reads posters at 640×960 and the header is
+    /// about as wide, so a 780-wide copy does as well as the original at a tenth of the download.
+    private static func tmdbCopy(of raw: String, width: Int) -> String {
+        guard var components = URLComponents(string: raw), components.host == "image.tmdb.org",
+            let size = components.path.split(separator: "/").dropFirst(2).first,
+            size.hasPrefix("w") || size == "original"
+        else { return raw }
+        components.path = components.path.replacingOccurrences(of: "/t/p/\(size)/", with: "/t/p/w\(width)/")
+        return components.string ?? raw
+    }
+
     func enrichedMetadata(for item: MediaItem) async throws -> MetadataEnrichment? {
+        let memoryKey = titlePageKey(item)
+        if let details = enrichmentMemory.value(for: memoryKey) { return details }
         let revision = metadataConfigurationRevision
         let loadTMDB: () async throws -> MetadataEnrichment? = {
             guard self.tmdbCredential != nil else { return nil }
@@ -663,7 +927,21 @@ final class AppStore {
         }
         try Task.checkCancellation()
         guard revision == metadataConfigurationRevision else { throw CancellationError() }
+        if let result { enrichmentMemory.insert(result, for: memoryKey) }
         return result
+    }
+
+    /// Identifies a title's page under the current metadata settings.
+    private func titlePageKey(_ item: MediaItem) -> String {
+        item.key + "|" + metadataConfigurationRevision + "|" + String(fanartKey != nil)
+    }
+
+    private func forgetTitlePages() {
+        PreparedTitleModels.removeAll()
+        artworkMemory.removeAll()
+        enrichmentMemory.removeAll()
+        episodeMemory.removeAll()
+        relatedMemory.removeAll()
     }
 
     func tmdbCatalog(_ catalog: TMDBCatalog, page: Int = 1) async throws -> TMDBPage {
@@ -689,6 +967,19 @@ final class AppStore {
     }
 
     func episodes(for media: MediaItem, details: MetadataEnrichment, season: Int) async throws -> [Episode] {
+        let memoryKey = [
+            titlePageKey(media), String(season), details.tvdbID.map(String.init) ?? "",
+            details.tmdbID.map(String.init) ?? "",
+        ].joined(separator: "|")
+        if let episodes = episodeMemory.value(for: memoryKey) { return episodes }
+        let episodes = try await loadEpisodes(for: media, details: details, season: season)
+        if !episodes.isEmpty { episodeMemory.insert(episodes, for: memoryKey) }
+        return episodes
+    }
+
+    private func loadEpisodes(for media: MediaItem, details: MetadataEnrichment, season: Int) async throws
+        -> [Episode]
+    {
         let revision = metadataConfigurationRevision
         if let id = details.tvdbID, tvdbCredentials != nil {
             do {
@@ -756,8 +1047,13 @@ final class AppStore {
         }
         var failed = false
         for addon in enabledAddons where addon.manifest.supports("meta", type: item.type, id: item.id) {
+            let key = addon.id + "|" + item.type + "|" + item.id
+            if let full = addonDetails.value(for: key) { return (full, nil) }
             do {
-                if let full = try await client.meta(addon, item: item) { return (full, nil) }
+                if let full = try await client.meta(addon, item: item) {
+                    addonDetails.insert(full, for: key)
+                    return (full, nil)
+                }
             } catch is CancellationError { return (item, nil) } catch { failed = true }
         }
         return (item, failed ? "Some details couldn’t be loaded. Try again." : nil)
@@ -811,6 +1107,13 @@ final class AppStore {
 
     func syncTrakt(force: Bool = false) async { await trakt.synchronize(history: history, force: force) }
 
+    /// Checks that the saved Trakt and SIMKL sign-ins still work, so their status is real.
+    func verifyTracking(force: Bool = false) async {
+        async let trakt: Void = trakt.verify(force: force)
+        async let simkl: Void = simkl.verify(force: force)
+        _ = await (trakt, simkl)
+    }
+
     func resumeTrakt() async {
         if activeTrackingService == .trakt { await trakt.resume(history: history) }
         if activeTrackingService == .simkl { await simkl.synchronize(history: history) }
@@ -829,7 +1132,7 @@ final class AppStore {
 
     func recordPlayback(media: MediaItem, video: VideoSelection, update: PlaybackProgressUpdate) {
         history.record(media: media, videoID: video.id, subtitle: video.title, update: update)
-        WidgetPublisher.shared.schedule(store: self)
+        WidgetPublisher.shared.scheduleProgress(store: self)
     }
 
     func scrobble(_ event: TraktScrobbleEvent, media: MediaItem, videoID: String) {
@@ -907,80 +1210,25 @@ final class AppStore {
         return try LibraryRepository.encode(library)
     }
 
-    // MARK: - Folder sync and widgets
+    // MARK: - Widgets
 
-    /// Library or watch state changed: sync soon and refresh the widgets.
+    /// Library or watch state changed: refresh the widgets.
     func userDataChanged() {
-        folderSync.scheduleSync(store: self)
-        WidgetPublisher.shared.schedule(store: self)
-    }
-
-    /// What a sync reads from this device. `progressRevision` guards against applying a merge
-    /// over a change made while the merge ran.
-    var syncState: (library: LibraryState, progress: WatchProgress, progressRevision: Int) {
-        (library, history.state, history.revision)
-    }
-
-    var syncedSettings: SyncedSettings {
-        SyncedSettings(
-            showSkipIntro: showSkipIntro, showContinueWatching: showContinueWatching,
-            playerGestures: playerGestures,
-            subtitleLanguage: UserDefaults.standard.string(forKey: "subdlLanguage"),
-            catalogPreferences: catalogPreferences, heroCatalogID: heroCatalogID)
-    }
-
-    /// Applies merged sync results, skipping any part that changed locally while the merge ran.
-    func applySync(
-        library merged: LibraryState, expectedLibrary: LibraryState, progress: WatchProgress,
-        progressRevision: Int, settings: SyncedSettings?, addons syncedAddons: [InstalledAddon]?
-    ) async {
-        if libraryWritable {
-            commitLibrary(notify: false) { current in
-                current.items == expectedLibrary.items && merged.items != current.items ? merged : nil
-            }
-            await flushLibrary()
-        }
-        if progress.records.map(\.id) != history.state.records.map(\.id)
-            || progress.records.map(\.updatedAt) != history.state.records.map(\.updatedAt)
-            || progress.records.map(\.hiddenFromContinueWatching)
-                != history.state.records.map(\.hiddenFromContinueWatching)
-        {
-            _ = await history.applySynced(progress, ifRevision: progressRevision)
-        }
-        if let settings, settings != syncedSettings {
-            if showSkipIntro != settings.showSkipIntro { showSkipIntro = settings.showSkipIntro }
-            if showContinueWatching != settings.showContinueWatching {
-                showContinueWatching = settings.showContinueWatching
-            }
-            if playerGestures != settings.playerGestures { playerGestures = settings.playerGestures }
-            if let language = settings.subtitleLanguage {
-                UserDefaults.standard.set(language, forKey: "subdlLanguage")
-            }
-            if catalogPreferences != settings.catalogPreferences {
-                saveCatalogPreferences(settings.catalogPreferences)
-            }
-            if heroCatalogID != settings.heroCatalogID { setHeroCatalog(settings.heroCatalogID) }
-        }
-        if let syncedAddons, addonsWritable {
-            let allowed = syncedAddons.filter { !AddonPolicy.isCinemeta($0) }
-            if allowed != addons {
-                // Removing, reordering or toggling installed add-ons applies at once.
-                if newSyncedAddons(in: allowed).isEmpty {
-                    saveAddons(allowed)
-                } else {
-                    pendingSyncedAddons = allowed
-                }
-            }
-        }
         WidgetPublisher.shared.schedule(store: self)
     }
 
     func restoreLibrary(_ data: Data) async throws {
-        await flushLibrary()
         let restored = try LibraryRepository.decode(data)
-        let merged = LibraryRepository.merging(restored, into: library)
-        library = try await libraryWriter.save(merged)
-        libraryWritable = true
+        // Queued like any other change, so a tap during the restore can't save over the merge.
+        let previous = librarySave
+        let restore = Task {
+            await previous?.value
+            let merged = LibraryRepository.merging(restored, into: self.library)
+            self.library = try await self.libraryWriter.save(merged)
+            self.libraryWritable = true
+        }
+        librarySave = Task { _ = try? await restore.value }
+        try await restore.value
         userDataChanged()
     }
 }

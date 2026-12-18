@@ -258,7 +258,8 @@ public actor TMDBClient {
                     URLQueryItem(
                         name: "append_to_response",
                         value: type == "movie"
-                            ? "credits,external_ids,images" : "aggregate_credits,external_ids,images"),
+                            ? "credits,external_ids,images,release_dates,keywords"
+                            : "aggregate_credits,external_ids,images,content_ratings,keywords"),
                     URLQueryItem(name: "language", value: "en-US"),
                     URLQueryItem(name: "include_image_language", value: "en,null"),
                 ], credential: credential), details.id == id

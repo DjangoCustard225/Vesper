@@ -6,9 +6,7 @@ struct TVDBSettingsView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var apiKey = ""
     @State private var pin = ""
-    @State private var error: String?
-    @State private var verifying = false
-    @State private var saveTask: Task<Void, Never>?
+    @State private var verifier = CredentialVerifier()
     @State private var loaded = false
 
     var body: some View {
@@ -25,31 +23,29 @@ struct TVDBSettingsView: View {
             } footer: {
                 Text("When connected, TVDB is preferred for shows. Some API keys require a subscriber PIN.")
             }
-            .disabled(verifying)
-            if let error {
-                Section { Text(error).font(.footnote).foregroundStyle(.red) }
-            }
+            .disabled(verifier.verifying)
+            CredentialErrorSection(error: verifier.error)
             if store.tvdbCredentials != nil {
                 Section {
                     Button("Remove Credentials", role: .destructive) {
-                        reset()
+                        verifier.reset()
                         do {
                             try store.removeTVDBCredentials()
                             dismiss()
-                        } catch { self.error = error.localizedDescription }
+                        } catch { verifier.error = error.localizedDescription }
                     }
-                    .disabled(verifying)
+                    .disabled(verifier.verifying)
                 }
             }
         }
         .appScrollEdges().navigationTitle("TVDB").navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .confirmationAction) {
-                SaveVerifyButton(busy: verifying, disabled: !canSave, action: commit)
+                SaveVerifyButton(busy: verifier.verifying, disabled: !canSave, action: commit)
             }
         }
-        .onChange(of: apiKey) { _, _ in reset() }
-        .onChange(of: pin) { _, _ in reset() }
+        .onChange(of: apiKey) { _, _ in verifier.reset() }
+        .onChange(of: pin) { _, _ in verifier.reset() }
         .onAppear {
             // Load once; returning from a field page must not undo an edit.
             guard !loaded else { return }
@@ -57,7 +53,7 @@ struct TVDBSettingsView: View {
             apiKey = store.tvdbCredentials?.apiKey ?? ""
             pin = store.tvdbCredentials?.pin ?? ""
         }
-        .onDisappear { saveTask?.cancel() }
+        .onDisappear { verifier.cancel() }
     }
 
     /// The PIN is optional; the API key isn't.
@@ -65,29 +61,9 @@ struct TVDBSettingsView: View {
 
     /// Saves and verifies; run by the checkmark here and in the field sheets.
     private func commit() {
-        guard canSave, !verifying else { return }
-        saveTask?.cancel()
-        saveTask = Task { await save() }
-    }
-
-    private func reset() {
-        saveTask?.cancel()
-        verifying = false
-        error = nil
-    }
-
-    private func save() async {
+        guard canSave else { return }
         let key = apiKey, subscriber = pin
-        verifying = true
-        error = nil
-        defer { if key == apiKey && subscriber == pin { verifying = false } }
-        do {
-            try await store.saveTVDBCredentials(apiKey: key, pin: subscriber)
-            try Task.checkCancellation()
-            guard key == apiKey, subscriber == pin else { return }
-            dismiss()
-        } catch is CancellationError {} catch {
-            if key == apiKey && subscriber == pin { self.error = error.localizedDescription }
-        }
+        verifier.run(
+            { try await store.saveTVDBCredentials(apiKey: key, pin: subscriber) }, done: { dismiss() })
     }
 }

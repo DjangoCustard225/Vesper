@@ -91,7 +91,7 @@ final class NativePictureInPicture: NSObject {
             externalPlayback: owner.externalPlaybackActive)
         {
         case .keepPlaying: return
-        case .pause: owner.pause()
+        case .pause: owner.pauseForBackground()
         case .waitForSystem:
             guard backgroundTask == nil else { return }
             // Allow AVKit's willStart callback to arrive before pausing a declined handoff.
@@ -102,7 +102,7 @@ final class NativePictureInPicture: NSObject {
                 if self.policy.graceExpired(), UIApplication.shared.applicationState == .background,
                     self.owner?.externalPlaybackActive != true
                 {
-                    self.owner?.pause()
+                    self.owner?.pauseForBackground()
                 }
             }
         }
@@ -219,7 +219,7 @@ extension NativePictureInPicture: @MainActor AVPictureInPictureControllerDelegat
         if invalidating {
             finishInvalidation()
         } else if UIApplication.shared.applicationState == .background {
-            owner?.pause()
+            owner?.pauseForBackground()
         }
     }
 

@@ -15,12 +15,15 @@ public struct HeroCatalog: Identifiable, Sendable {
 public enum HeroCatalogSelection {
     public static let automaticID = "automatic"
 
+    /// A handful of titles, so each one feels chosen.
+    public static let pageLimit = 8
+
     public static func items(preferredID: String, catalogs: [HeroCatalog]) -> [MediaItem] {
         guard
             let catalog = catalogs.first(where: { $0.id == preferredID && !$0.items.isEmpty })
                 ?? catalogs.first(where: { !$0.items.isEmpty })
         else { return [] }
-        return Array(MediaIdentity.unique(catalog.items).prefix(20))
+        return Array(MediaIdentity.unique(catalog.items).prefix(pageLimit))
     }
 }
 

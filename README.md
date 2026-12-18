@@ -19,7 +19,7 @@ Vesper is a media player written in Swift for iOS. It connects to external servi
 ## Screenshots
 
 <p align="center">
-  <img src="docs/screenshots/vesper.png" width="100%" alt="Vesper Discover, movie and series details, Library, Settings and Search screens">
+  <img src="docs/screenshots/vesper.png" width="100%" alt="Vesper on iPad in landscape and on iPhone">
 </p>
 
 ## What you can do

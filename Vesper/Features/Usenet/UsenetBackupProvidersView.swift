@@ -13,7 +13,10 @@ struct UsenetBackupProvidersView: View {
                     Button {
                         selection = Selection(index: index)
                     } label: {
-                        LabeledContent(provider.host, value: String(provider.connections) + " connections")
+                        LabeledContent(
+                            provider.host,
+                            value: provider.connections == 1
+                                ? "1 connection" : "\(provider.connections) connections")
                     }
                 }
                 .onDelete { indices in
@@ -38,7 +41,7 @@ struct UsenetBackupProvidersView: View {
             }
             if let error { Text(error).foregroundStyle(.red) }
         }
-        .navigationTitle("Fallback Providers")
+        .appScrollEdges().navigationTitle("Fallback Providers").navigationBarTitleDisplayMode(.inline)
         .toolbar { EditButton() }
         .sheet(item: $selection) { selection in
             NavigationStack {
@@ -57,6 +60,9 @@ private struct UsenetBackupProviderEditor: View {
     @State private var password = ""
     @State private var connections = Double(UsenetProvider.defaultConnections)
     @State private var error: String?
+    private static let connectionRange =
+        Double(UsenetProvider.connectionRange.lowerBound)...Double(UsenetProvider.connectionRange.upperBound)
+
     var body: some View {
         Form {
             Section("Provider") {
@@ -67,7 +73,8 @@ private struct UsenetBackupProviderEditor: View {
             }
             Section {
                 LabeledContent("Connections", value: String(Int(connections)))
-                Slider(value: $connections, in: 1...100, step: 1)
+                Slider(value: $connections, in: Self.connectionRange, step: 1)
+                    .accessibilityLabel("Connections").accessibilityValue(String(Int(connections)))
             }
             if let error { Text(error).foregroundStyle(.red) }
         }

@@ -16,11 +16,10 @@ struct SubDLSearchView: View {
     @State private var download: Task<Void, Never>?
     @State private var attempt = 0
     @State private var searchID = UUID()
-    @State private var fullName: SubtitleName?
-    private struct SubtitleName: Identifiable {
-        let id = UUID()
-        let value: String
-    }
+    @State private var fullName: FullName?
+    /// One client for the sheet, so searches and downloads share its connection and the key is read
+    /// from the Keychain once.
+    @State private var client: SubDLClient?
 
     var body: some View {
         NavigationStack {
@@ -76,7 +75,7 @@ struct SubDLSearchView: View {
                         )
                         .contextMenu {
                             Button("Show Full Name", systemImage: "text.alignleft") {
-                                fullName = SubtitleName(value: result.name)
+                                fullName = FullName(value: result.name)
                             }
                         }
                         .modifier(SourceCardScrollEffect())
@@ -91,9 +90,7 @@ struct SubDLSearchView: View {
                 loading = true; error = nil; results = []
                 defer { if searchID == id { loading = false } }
                 do {
-                    let key = try SecureStorage.load(.subdlAPIKey) ?? ""
-                    let value = try await SubDLClient(key: key).search(
-                        media: media, videoID: videoID, language: query)
+                    let value = try await subdl().search(media: media, videoID: videoID, language: query)
                     try Task.checkCancellation()
                     guard searchID == id else { return }
                     results = value
@@ -102,13 +99,7 @@ struct SubDLSearchView: View {
                     self.error = error.localizedDescription
                 }
             }
-            .sheet(item: $fullName) { name in
-                ScrollView {
-                    Text(name.value).font(.body).textSelection(.enabled)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .fixedSize(horizontal: false, vertical: true).padding(24)
-                }.appScrollEdges().presentationDetents([.medium]).presentationDragIndicator(.visible)
-            }
+            .fullNameSheet($fullName)
             .onAppear { Task.detached(priority: .utility) { SubDLClient.removeOldDownloads() } }
             .onDisappear {
                 download?.cancel()
@@ -117,14 +108,20 @@ struct SubDLSearchView: View {
         }.presentationDetents([.medium, .large]).presentationDragIndicator(.visible)
     }
 
+    private func subdl() throws -> SubDLClient {
+        if let client { return client }
+        let created = SubDLClient(key: try SecureStorage.load(.subdlAPIKey) ?? "")
+        client = created
+        return created
+    }
+
     private func fetch(_ result: SubDLSubtitle) {
         guard selected == nil else { return }
         selected = result; error = nil
         download = Task {
             defer { selected = nil; download = nil }
             do {
-                let key = try SecureStorage.load(.subdlAPIKey) ?? ""
-                let url = try await SubDLClient(key: key).download(result)
+                let url = try await subdl().download(result)
                 guard !Task.isCancelled else { try? FileManager.default.removeItem(at: url); return }
                 select(url, result)
                 dismiss()

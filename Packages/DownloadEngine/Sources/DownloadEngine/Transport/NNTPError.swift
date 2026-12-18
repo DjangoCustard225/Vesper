@@ -19,13 +19,4 @@ public enum NNTPError: Error, Sendable, Equatable {
     /// The server closed the stream mid-response.
     case connectionClosed
     case protocolError(String)
-
-    /// Whether a fresh attempt (possibly on a new connection) might succeed.
-    var isTransient: Bool {
-        switch self {
-        case .timeout, .connectionClosed, .connectionFailed, .notConnected: return true
-        case .articleUnavailable, .authenticationFailed, .badGreeting, .protocolError, .cancelled:
-            return false
-        }
-    }
 }

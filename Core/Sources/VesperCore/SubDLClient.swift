@@ -45,12 +45,16 @@ public actor SubDLClient {
     private let key: String
     private let session: URLSession
     private let ownsSession: Bool
+    /// Tries a search or download again after a timeout, dropped connection or server error.
+    private let transport: HTTPTransport
 
     public init(key: String, session: URLSession? = nil) {
         self.key = key.trimmingCharacters(in: .whitespacesAndNewlines)
         ownsSession = session == nil
-        self.session =
+        let session =
             session ?? URLSession(configuration: .ephemeral, delegate: SubDLRedirects(), delegateQueue: nil)
+        self.session = session
+        transport = HTTPTransport(session: session, requestTimeout: 30)
     }
 
     deinit { if ownsSession { session.invalidateAndCancel() } }
@@ -208,7 +212,7 @@ public actor SubDLClient {
         guard Self.allowed(url) else { throw SubDLError.response }
         var request = URLRequest(url: url, timeoutInterval: 30)
         request.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
-        let (data, response) = try await BoundedResponse.data(for: request, session: session, limit: limit)
+        let (data, response) = try await transport.data(for: request, operation: .subdl, byteLimit: limit)
         try Task.checkCancellation()
         guard (200..<300).contains(response.statusCode) else {
             throw SubDLError.rejected(response.statusCode)

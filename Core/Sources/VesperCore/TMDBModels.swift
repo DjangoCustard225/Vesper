@@ -23,10 +23,10 @@ public enum TMDBCatalog: String, CaseIterable, Identifiable, Sendable {
 
     public var title: String {
         switch self {
-        case .popularMovies: "Popular movies"
-        case .popularSeries: "Popular series"
-        case .topRatedMovies: "Top rated movies"
-        case .topRatedSeries: "Top rated series"
+        case .popularMovies: "Popular Movies"
+        case .popularSeries: "Popular Series"
+        case .topRatedMovies: "Top Rated Movies"
+        case .topRatedSeries: "Top Rated Series"
         }
     }
 

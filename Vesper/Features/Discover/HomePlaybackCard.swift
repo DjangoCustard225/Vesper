@@ -7,6 +7,8 @@ struct HomePlaybackCard: View {
     let item: MediaItem
     let subtitle: String
     var progress: Double? = nil
+    /// Marks an episode that aired in the past week.
+    var isNewEpisode = false
     @State private var presentation: HeroPresentation?
 
     private var media: MediaItem { presentation?.media ?? item }
@@ -20,42 +22,63 @@ struct HomePlaybackCard: View {
         Color.clear.aspectRatio(1.42, contentMode: .fit)
             .overlay {
                 GeometryReader { geometry in
-                    Artwork(url: item.background ?? item.poster)
-                        .frame(width: geometry.size.width, height: geometry.size.height)
-                        .overlay(alignment: .leading) {
-                            if let presentation {
-                                artworkTitle(presentation)
-                                    .frame(
-                                        width: geometry.size.width * 0.62,
-                                        height: geometry.size.height * 0.4,
-                                        alignment: .leading
-                                    )
-                                    .padding(.leading, 18).padding(.bottom, 20)
-                            }
+                    // The title is laid over the art, so once it's ready the art switches to a
+                    // backdrop without a printed title, already loaded, keeping the old one until then.
+                    Artwork(
+                        url: presentation?.textlessBackdropURL ?? item.background ?? item.poster,
+                        retainsPreviousImage: true,
+                        // A backdrop that's gone gives way to the poster, cropped to fit.
+                        fallback: item.poster ?? ArtworkFallback.poster(for: item)
+                    )
+                    .frame(width: geometry.size.width, height: geometry.size.height)
+                    .overlay(alignment: .leading) {
+                        if let presentation {
+                            artworkTitle(presentation)
+                                .frame(
+                                    width: geometry.size.width * 0.62,
+                                    height: geometry.size.height * 0.4,
+                                    alignment: .leading
+                                )
+                                .padding(.leading, 18).padding(.bottom, 20)
                         }
+                    }
                 }
             }
-            .overlay(alignment: .bottom) {
-                Rectangle().fill(.ultraThinMaterial)
-                    .frame(height: 64)
-                    .mask(LinearGradient(colors: [.clear, .black], startPoint: .top, endPoint: .bottom))
-                    .allowsHitTesting(false)
+            .overlay {
+                // A frosted strip behind the caption: the card's art, blurred once and cached with
+                // its fade baked in. A live material and mask redraw on every frame of a scroll.
+                GeometryReader { geometry in
+                    let height = max(geometry.size.height, 1)
+                    BlurredArtwork(
+                        url: DownloadFiles.artworkURL(
+                            presentation?.textlessBackdropURL ?? item.background ?? item.poster),
+                        amount: 0.06,
+                        wash: BlurWash(
+                            aspect: geometry.size.width / height, fade: (1 - 64 / height, 1), saturation: 1.2,
+                            dim: 0.25)
+                    )
+                }
+                .allowsHitTesting(false).accessibilityHidden(true)
             }
             .overlay(alignment: .bottomLeading) {
                 HStack(spacing: 7) {
                     Image(systemName: "play.fill").font(.system(size: 13, weight: .semibold))
-                    if let progress {
-                        Capsule().fill(.white.opacity(0.3)).frame(width: 34, height: 5)
-                            .overlay(alignment: .leading) {
-                                Capsule().fill(.white).frame(width: 34 * min(1, max(0, progress)), height: 5)
-                            }
-                    }
+                    if let progress { CapsuleProgress(value: progress).frame(width: 34) }
                     Text(subtitle).font(.subheadline.weight(.medium))
                         .lineLimit(1).minimumScaleFactor(0.8)
                     Spacer(minLength: 32)
                 }
                 .foregroundStyle(.white.opacity(0.85))
                 .padding(.horizontal, 14).padding(.bottom, 14)
+            }
+            .overlay(alignment: .topLeading) {
+                if isNewEpisode {
+                    Text("New Episode").font(.caption.weight(.bold)).foregroundStyle(.black)
+                        .padding(.horizontal, 9).padding(.vertical, 4)
+                        .background(.white, in: .capsule)
+                        .padding(12)
+                        .accessibilityHidden(true)
+                }
             }
             .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
             .overlay {
@@ -68,7 +91,7 @@ struct HomePlaybackCard: View {
             }
             .task(id: revision) {
                 let credentialRevision = store.metadataConfigurationRevision
-                let prepared = await HeroPresentation.prepare(item, store: store)
+                let prepared = await HeroPresentation.prepare(item, store: store, textlessBackdrop: true)
                 guard !Task.isCancelled, credentialRevision == store.metadataConfigurationRevision else {
                     return
                 }
@@ -84,5 +107,22 @@ struct HomePlaybackCard: View {
                 .multilineTextAlignment(.leading).foregroundStyle(.white)
                 .shadow(color: .black.opacity(0.65), radius: 6, y: 2)
         }
+    }
+}
+
+/// The ⋯ button in a playback card's corner, with the options a long press shows.
+struct PlaybackCardOptions<Options: View>: View {
+    let name: String
+    @ViewBuilder let options: Options
+
+    var body: some View {
+        Menu {
+            options
+        } label: {
+            Image(systemName: "ellipsis").font(.system(size: 19, weight: .bold))
+                .foregroundStyle(.white.opacity(0.8)).frame(width: 44, height: 44)
+                .contentShape(Rectangle())
+        }.buttonStyle(.plain).padding(.trailing, 6).padding(.bottom, 1)
+            .accessibilityLabel("Options for \(name)")
     }
 }

@@ -106,8 +106,11 @@ enum PlayerSwipeSide { case brightness, volume }
     private var previousBrightness: CGFloat?
     private var lastGestureBrightness: CGFloat?
     private var gestureStart: CGFloat = 0
+    /// Whether the last adjustment sat at 0% or 100%, so reaching a limit plays one haptic.
+    private var atLimit = false
 
     func begin(_ side: PlayerSwipeSide) {
+        defer { atLimit = gestureStart <= 0 || gestureStart >= 1 }
         switch side {
         case .brightness:
             guard let screen = volumeView.window?.windowScene?.screen else { return }
@@ -125,6 +128,9 @@ enum PlayerSwipeSide { case brightness, volume }
 
     func adjust(_ side: PlayerSwipeSide, fraction: CGFloat) {
         let value = min(1, max(0, gestureStart + fraction))
+        let limit = value == 0 || value == 1
+        if limit, !atLimit { Haptics.play(.limit) }
+        atLimit = limit
         switch side {
         case .brightness:
             guard let brightnessScreen else { return }

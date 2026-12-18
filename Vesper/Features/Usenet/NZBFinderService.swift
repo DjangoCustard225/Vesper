@@ -29,6 +29,17 @@ import VesperCore
         try SecureStorage.save(key, for: .nzbfinderAPIKey)
         apiKey = key; storageError = nil; setEnabled(true)
     }
+    /// Picks up a key sync saved from another device. A key arriving where there was none is
+    /// switched on, as it would be when entered here.
+    func reload() {
+        let key: String?
+        do { key = try SecureStorage.load(.nzbfinderAPIKey) } catch { return }
+        guard key != apiKey else { return }
+        let added = apiKey == nil
+        apiKey = key; storageError = nil
+        setEnabled(added || enabled)
+        Task { await client.invalidate() }
+    }
     func setEnabled(_ value: Bool) {
         enabled = value && apiKey != nil
         UserDefaults.standard.set(enabled, forKey: Self.enabledKey); revision = UUID()

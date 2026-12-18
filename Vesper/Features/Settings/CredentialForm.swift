@@ -64,6 +64,63 @@ struct CredentialSheet: View {
     }
 }
 
+/// One save-and-verify attempt at a time for a credentials page. Editing a field or leaving the page
+/// cancels the attempt, and only the attempt still current reports success or an error.
+@MainActor @Observable
+final class CredentialVerifier {
+    private(set) var verifying = false
+    var error: String?
+    @ObservationIgnored private var task: Task<Void, Never>?
+    @ObservationIgnored private var attempt = UUID()
+
+    /// Runs `save`. On success it plays the success haptic and calls `done`.
+    func run(_ save: @escaping @MainActor () async throws -> Void, done: @escaping @MainActor () -> Void) {
+        guard !verifying else { return }
+        let id = UUID()
+        attempt = id
+        verifying = true
+        error = nil
+        task = Task {
+            defer { if attempt == id { verifying = false; task = nil } }
+            do {
+                try await save()
+                guard !Task.isCancelled, attempt == id else { return }
+                Haptics.play(.success)
+                done()
+            } catch is CancellationError {
+            } catch {
+                guard !Task.isCancelled, attempt == id else { return }
+                Haptics.play(.error)
+                self.error = error.localizedDescription
+            }
+        }
+    }
+
+    /// Stops the attempt in progress, if any.
+    func cancel() {
+        attempt = UUID()
+        task?.cancel(); task = nil
+        verifying = false
+    }
+
+    /// A field changed: stop verifying the old value and clear its error.
+    func reset() {
+        cancel()
+        error = nil
+    }
+}
+
+/// A credentials page's last error, under its fields.
+struct CredentialErrorSection: View {
+    let error: String?
+
+    var body: some View {
+        if let error {
+            Section { Text(error).font(.footnote).foregroundStyle(.red) }
+        }
+    }
+}
+
 /// The toolbar's save and verify checkmark, replaced by a spinner while verification runs.
 struct SaveVerifyButton: View {
     let busy: Bool

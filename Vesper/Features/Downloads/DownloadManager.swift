@@ -18,7 +18,24 @@ import UsenetEngine
                     MediaIdentity.aliases($0.media)
                 })
             if aliases != completedAliases { completedAliases = aliases }
+            // Launch recovery settles downloads from an earlier run; only report ones that end now.
+            if recovered, let outcome = Self.outcome(from: oldValue.records, to: library.records) {
+                Haptics.play(outcome)
+            }
         }
+    }
+
+    /// A haptic for a running download that just finished or failed while Vesper is open.
+    private static func outcome(from old: [DownloadRecord], to new: [DownloadRecord]) -> Haptics.Kind? {
+        guard UIApplication.shared.applicationState == .active else { return nil }
+        let running = Set(old.lazy.filter { $0.phase == .preparing || $0.phase == .downloading }.map(\.id))
+        guard !running.isEmpty else { return nil }
+        var outcome: Haptics.Kind?
+        for record in new where running.contains(record.id) {
+            if record.phase == .failed { return .error }
+            if record.phase == .completed { outcome = .success }
+        }
+        return outcome
     }
     /// Identity aliases of every completed download, for constant-time "is it downloaded" checks.
     private(set) var completedAliases: Set<String> = []
@@ -92,6 +109,13 @@ import UsenetEngine
             let available = path.status == .satisfied, cellular = path.usesInterfaceType(.cellular)
             DispatchQueue.main.async {
                 let manager = DownloadManager.shared
+                // Launch shows a spinner until the first status is known, and download recovery can be
+                // ahead of it in the queue. Publish that first status at once; downloads still act on
+                // it in order below.
+                if !manager.networkStatusKnown {
+                    manager.networkAvailable = available; manager.cellularNetwork = cellular
+                    manager.networkStatusKnown = true
+                }
                 manager.submit {
                     manager.networkAvailable = available; manager.cellularNetwork = cellular
                     manager.networkStatusKnown = true
@@ -1041,7 +1065,10 @@ import UsenetEngine
         endUsenetBackgroundTask()
         backgroundTask = UIApplication.shared.beginBackgroundTask(withName: "Vesper download checkpoint") {
             [weak self] in
-            Task { @MainActor in self?.endUsenetBackgroundTask() }
+            // iOS calls this on the main thread and needs the time handed back before it returns.
+            // Ending it later, from a task, can leave it open while Vesper is suspended and get the
+            // app terminated.
+            MainActor.assumeIsolated { self?.endUsenetBackgroundTask() }
         }
         submit {
             self.appBackground = true; await self.drive()

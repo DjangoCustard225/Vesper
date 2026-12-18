@@ -20,6 +20,12 @@ public struct RetryPolicy: Sendable {
         self.budget = max(0, budget)
     }
 
+    /// Connection failures worth one more try. A lookup failure is included because iOS reports one
+    /// for a moment while it moves between Wi-Fi and cellular; `connectionAttempts` still bounds it.
+    static let transientErrors: Set<URLError.Code> = [
+        .timedOut, .networkConnectionLost, .cannotConnectToHost, .cannotFindHost, .dnsLookupFailed,
+    ]
+
     public func delay(
         status: Int?, error: URLError.Code?, retryAfter: String?, attempt: Int, elapsed: TimeInterval,
         now: Date = Date()
@@ -27,7 +33,7 @@ public struct RetryPolicy: Sendable {
         guard attempt < (status == nil && error != nil ? connectionAttempts : attempts) else { return nil }
         let retryable =
             status.map { [408, 429, 500, 502, 503, 504].contains($0) }
-            ?? error.map { [.timedOut, .networkConnectionLost, .cannotConnectToHost].contains($0) } ?? false
+            ?? error.map { Self.transientErrors.contains($0) } ?? false
         guard retryable else { return nil }
         var delay = baseDelay * pow(2, Double(attempt - 1))
         if let retryAfter {

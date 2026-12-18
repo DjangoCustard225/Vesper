@@ -4,6 +4,7 @@ public enum NetworkOperation: String, Codable, Sendable {
     case tmdb, tvdb, trakt, manifest, catalog, metadata, streams, artwork
     case indexer
     case introSegments
+    case subdl, simkl
     case ratings
     case usenetStream
     case traktScrobbleStart, traktScrobblePause, traktScrobbleStop

@@ -11,12 +11,21 @@ task_build="$PWD/.build/xcode/$task_scheme"
 task_archive="$task_build/$task_scheme.xcarchive"
 mkdir -p "$task_build" xtool
 
+# CI starts from an empty machine and throws it away, so reuse cached compiler output and skip
+# the index and debug information nobody will read there.
+task_settings=()
+if [[ -n "${CI:-}" ]]; then
+    task_settings=(COMPILATION_CACHE_ENABLE_CACHING=YES COMPILER_INDEX_STORE_ENABLE=NO
+        GCC_GENERATE_DEBUGGING_SYMBOLS=NO DEBUG_INFORMATION_FORMAT=dwarf)
+fi
+
 # Keep private symbols for the pre-strip audit and retain the archive's matching dSYMs locally.
 xcodebuild archive -project "$task_scheme.xcodeproj" -scheme "$task_scheme" \
     -configuration Release -destination 'generic/platform=iOS' \
     -derivedDataPath "$task_build/DerivedData" -archivePath "$task_archive" \
     CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY='' \
-    ARCHS=arm64 STRIP_INSTALLED_PRODUCT=NO COPY_PHASE_STRIP=NO DEPLOYMENT_POSTPROCESSING=NO
+    ARCHS=arm64 STRIP_INSTALLED_PRODUCT=NO COPY_PHASE_STRIP=NO DEPLOYMENT_POSTPROCESSING=NO \
+    ${task_settings[@]+"${task_settings[@]}"}
 
 task_staging=$(mktemp -d "$task_build/package.XXXXXX")
 trap 'rm -rf "$task_staging"' EXIT

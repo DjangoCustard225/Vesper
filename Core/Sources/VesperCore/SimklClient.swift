@@ -41,6 +41,9 @@ public actor SimklClient {
     public static let clientID = "1111418e74175b198ea5b7a66f7ef559f4dcd0af76f76ceb8d3e7aee0b3007c7"
     private let ownsSession: Bool
     private let session: URLSession
+    /// Tries a read again after a timeout, dropped connection or server error. Writes are sent once,
+    /// as the transport only repeats GET requests.
+    private let transport: HTTPTransport
     private let persist: @Sendable (SimklTokens?) throws -> Void
     private var tokens: SimklTokens?
     private var generation = UUID()
@@ -56,9 +59,11 @@ public actor SimklClient {
         self.persist = persist
         let configuration = URLSessionConfiguration.ephemeral
         configuration.timeoutIntervalForRequest = 30
-        self.session =
+        let session =
             session
             ?? URLSession(configuration: configuration, delegate: SimklRedirectGuard(), delegateQueue: nil)
+        self.session = session
+        transport = HTTPTransport(session: session, requestTimeout: 30)
     }
 
     deinit { if ownsSession { session.invalidateAndCancel() } }
@@ -127,15 +132,29 @@ public actor SimklClient {
         throw SimklError.expired
     }
 
+    /// Whether the client holds an account token.
+    public var hasTokens: Bool { tokens != nil }
+
+    /// Takes tokens read after launch, for when Keychain was still locked as the app started.
+    public func adopt(_ value: SimklTokens) {
+        guard tokens == nil else { return }
+        tokens = value
+    }
+
     public func disconnect() throws {
         // Drop the unsaved rotation first so a storage failure here cannot resurrect it later.
         pendingRotation = nil
+        let previous = tokens
         try persist(nil)
         generation = UUID()
         refresh?.task.cancel()
         refresh = nil
         tokens = nil
         pendingRotation = nil
+        // Ends the grant on SIMKL too. Best effort: the local sign-out has already happened.
+        if let previous {
+            Task { _ = try? await self.request("oauth2/revoke", body: ["token": previous.refreshToken]) }
+        }
     }
 
     public func scrobble(_ event: TraktScrobbleEvent, media: MediaItem, videoID: String) async throws {
@@ -146,8 +165,7 @@ public actor SimklClient {
             body["episode"] = ["season": episode.season, "number": episode.number]
         }
         let payload = try JSONSerialization.data(withJSONObject: body)
-        let data = try await request(
-            "scrobble/\(event.action.rawValue)", payload: payload, token: try await accessToken())
+        let data = try await authorized("scrobble/\(event.action.rawValue)", payload: payload)
         guard let result = try JSONSerialization.jsonObject(with: data) as? [String: Any],
             let action = result["action"] as? String,
             ["start", "pause", "stop", "scrobble"].contains(action)
@@ -163,9 +181,7 @@ public actor SimklClient {
         let payload = try JSONSerialization.data(withJSONObject: [
             media.type == "movie" ? "movies" : "shows": [item]
         ])
-        let data = try await request(
-            watched ? "sync/history" : "sync/history/remove", payload: payload, token: try await accessToken()
-        )
+        let data = try await authorized(watched ? "sync/history" : "sync/history/remove", payload: payload)
         struct Counts: Decodable {
             let movies: Int?
             let shows: Int?
@@ -195,7 +211,21 @@ public actor SimklClient {
     }
 
     public func get(_ path: String, query: [URLQueryItem] = []) async throws -> Data {
-        try await request(path, payload: Data(), token: try await accessToken(), method: "GET", query: query)
+        try await authorized(path, payload: Data(), method: "GET", query: query)
+    }
+
+    /// Sends a request as the signed-in account. If SIMKL rejects a token that hasn't reached its
+    /// expiry, such as one replaced elsewhere, it's refreshed once and the request tried again.
+    private func authorized(
+        _ path: String, payload: Data, method: String = "POST", query: [URLQueryItem] = []
+    ) async throws -> Data {
+        let token = try await accessToken()
+        do {
+            return try await request(path, payload: payload, token: token, method: method, query: query)
+        } catch SimklError.reconnect {
+            let refreshed = try await accessToken(replacing: token)
+            return try await request(path, payload: payload, token: refreshed, method: method, query: query)
+        }
     }
 
     static func identity(_ media: MediaItem) throws -> [String: Any] {
@@ -210,9 +240,12 @@ public actor SimklClient {
         return ["ids": ids]
     }
 
-    private func accessToken() async throws -> String {
+    /// The current access token, refreshed first when it's about to expire or when `replacing` is
+    /// the token SIMKL just rejected.
+    private func accessToken(replacing rejected: String? = nil) async throws -> String {
         guard let tokens else { throw SimklError.reconnect }
-        if tokens.expiresAt.timeIntervalSinceNow > 60 { return tokens.accessToken }
+        if let rejected, tokens.accessToken != rejected { return tokens.accessToken }
+        if rejected == nil, tokens.expiresAt.timeIntervalSinceNow > 60 { return tokens.accessToken }
         let revision = generation
         if refresh == nil {
             let task = Task { try await self.rotate(tokens, generation: revision) }
@@ -231,9 +264,14 @@ public actor SimklClient {
         if let pendingRotation {
             value = pendingRotation
         } else {
-            value = try await exchange([
-                "grant_type": "refresh_token", "refresh_token": previous.refreshToken,
-            ])
+            do {
+                value = try await exchange([
+                    "grant_type": "refresh_token", "refresh_token": previous.refreshToken,
+                ])
+            } catch SimklError.rejected(let status) where status == 400 {
+                // `invalid_grant`: the sign-in was revoked or has lapsed.
+                throw SimklError.reconnect
+            }
         }
         try Task.checkCancellation()
         guard revision == generation else { throw CancellationError() }
@@ -261,28 +299,38 @@ public actor SimklClient {
             expiresAt: Date().addingTimeInterval(Double(value.expires_in)))
     }
 
+    /// Sign-in requests, which SIMKL takes as form fields.
     private func request(_ path: String, body: [String: String]) async throws -> Data {
-        try await request(path, payload: JSONSerialization.data(withJSONObject: body))
+        var form = URLComponents()
+        form.queryItems = body.sorted { $0.key < $1.key }.map { URLQueryItem(name: $0.key, value: $0.value) }
+        // `+` would otherwise be read as a space.
+        let encoded = (form.percentEncodedQuery ?? "").replacingOccurrences(of: "+", with: "%2B")
+        return try await request(
+            path, payload: Data(encoded.utf8), contentType: "application/x-www-form-urlencoded")
     }
+
+    private static let appVersion =
+        Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.5"
 
     private func request(
         _ path: String, payload: Data, token: String? = nil, method: String = "POST",
-        query: [URLQueryItem] = []
+        query: [URLQueryItem] = [], contentType: String = "application/json"
     ) async throws -> Data {
         var url = URLComponents(string: "https://api.simkl.com/\(path)")!
         url.queryItems = [
             URLQueryItem(name: "client_id", value: Self.clientID),
-            URLQueryItem(name: "app-name", value: "Vesper"), URLQueryItem(name: "app-version", value: "0.5"),
+            URLQueryItem(name: "app-name", value: "Vesper"),
+            URLQueryItem(name: "app-version", value: Self.appVersion),
         ]
         url.queryItems! += query
         var request = URLRequest(url: url.url!)
         request.httpMethod = method
         request.httpBody = method == "GET" ? nil : payload
-        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.setValue("Vesper/0.5", forHTTPHeaderField: "User-Agent")
+        request.setValue(contentType, forHTTPHeaderField: "Content-Type")
+        request.setValue("Vesper/" + Self.appVersion, forHTTPHeaderField: "User-Agent")
         if let token { request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization") }
-        let (data, response) = try await BoundedResponse.data(
-            for: request, session: session, limit: 64 * 1024 * 1024)
+        let (data, response) = try await transport.data(
+            for: request, operation: .simkl, byteLimit: 64 * 1024 * 1024)
         try Task.checkCancellation()
 
         guard (200..<300).contains(response.statusCode) else {

@@ -17,6 +17,6 @@ struct PlaybackRequest: Identifiable {
     var onScrobble: (@MainActor (TraktScrobbleEvent) -> Void)? = nil
     var loadUpNext: (@MainActor () async throws -> Episode?)? = nil
     var onNextEpisode: (@MainActor (Episode) -> Void)? = nil
-    var loadIntroSegment: (@MainActor () async throws -> IntroSegment?)? = nil
+    var loadSegments: (@MainActor () async throws -> PlaybackSegments?)? = nil
     var introSkippingEnabled: @MainActor () -> Bool = { true }
 }

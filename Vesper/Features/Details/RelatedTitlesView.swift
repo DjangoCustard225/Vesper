@@ -11,9 +11,15 @@ struct RelatedTitlesView: View {
         "\(details.mediaType):\(details.tmdbID ?? 0):\(store.tmdbRevision)"
     }
 
+    /// The loaded titles, or until they arrive, those readied with the page.
+    private var shown: [MediaItem] {
+        model.items.isEmpty ? (store.rememberedRelated(details) ?? []) : model.items
+    }
+
     var body: some View {
+        let shown = shown
         VStack(alignment: .leading, spacing: 0) {
-            if !model.items.isEmpty || model.loading || model.error != nil {
+            if !shown.isEmpty || model.loading || model.error != nil {
                 VStack(alignment: .leading, spacing: 12) {
                     NavigationLink {
                         ScrollView {
@@ -25,10 +31,13 @@ struct RelatedTitlesView: View {
                     }
                     .buttonStyle(.plain).padding(.horizontal, 24).accessibilityHint(
                         "Shows all related titles")
-                    if !model.items.isEmpty {
-                        PosterShelf(items: Array(model.items.prefix(20)), horizontalPadding: 24)
+                    if !shown.isEmpty {
+                        PosterShelf(items: Array(shown.prefix(20)), horizontalPadding: 24)
                     }
-                    if model.loading { ProgressView().frame(maxWidth: .infinity) }
+                    // The row shows the first page only; later pages load on the Related page.
+                    if model.loading, shown.isEmpty {
+                        SkeletonShelf(showsTitle: false, horizontalPadding: 24)
+                    }
                     if let error = model.error {
                         ErrorNotice(message: error) {
                             Task { await model.loadMore() }

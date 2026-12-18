@@ -23,7 +23,7 @@ struct PresentedTitle: Identifiable {
         let key = value("key")
 
         if action == .resume {
-            let continuing = store.watchProgress.continueWatching
+            let continuing = store.continueWatching
             if let record = key.map({ key in continuing.first { $0.media.key == key } }) ?? continuing.first {
                 self.init(item: record.media, startPlayback: true, resumeRecord: record)
                 return

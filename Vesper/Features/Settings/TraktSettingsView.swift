@@ -21,7 +21,7 @@ struct TraktSettingsView: View {
 
     private var connectionStatus: String {
         if store.trakt.isAuthorizing { return "Connecting…" }
-        if store.trakt.needsReconnect { return "Reconnect required" }
+        if store.trakt.needsReconnect { return "Sign in again" }
         if !store.trakt.isConnected { return "Not connected" }
         if store.trakt.state.account == nil, store.trakt.error != nil { return "Needs attention" }
         return "Connected"
@@ -36,7 +36,7 @@ struct TraktSettingsView: View {
                 }
                 LabeledContent("Status", value: connectionStatus)
                 if !trakt.isConnected || trakt.needsReconnect {
-                    Button(trakt.needsReconnect ? "Reconnect Trakt" : "Connect Trakt") { signingIn = true }
+                    Button(trakt.needsReconnect ? "Sign In Again" : "Connect Trakt") { signingIn = true }
                         .disabled(trakt.isAuthorizing || changingAccount)
                 }
                 if connectionIssue, let error = trakt.error {
@@ -53,7 +53,10 @@ struct TraktSettingsView: View {
                 }
                 Section("Sync") {
                     Button {
-                        Task { await store.syncTrakt(force: true) }
+                        Task {
+                            await store.syncTrakt(force: true)
+                            Haptics.play(trakt.error == nil ? .success : .error)
+                        }
                     } label: {
                         HStack {
                             Text(trakt.isSyncing ? "Syncing…" : "Sync now")
@@ -65,7 +68,7 @@ struct TraktSettingsView: View {
                             || !trakt.enabled)
                     LabeledContent("Last synced") {
                         if let date = trakt.state.lastSyncedAt {
-                            Text(date, style: .relative).foregroundStyle(.secondary)
+                            Text(date, format: .relative(presentation: .named)).foregroundStyle(.secondary)
                         } else {
                             Text("Never").foregroundStyle(.secondary)
                         }
@@ -130,6 +133,7 @@ struct TraktSettingsView: View {
         } message: {
             Text("Your local watch history will be kept. Unsent Trakt changes will be discarded.")
         }
+        .task { await store.trakt.verify(force: true) }
     }
 }
 
@@ -241,6 +245,7 @@ private struct TraktSignInSheet: View {
 
     private func copy(_ code: TraktDeviceCode) {
         UIPasteboard.general.string = code.userCode
+        Haptics.play(.success)
         copied = true
     }
 }
@@ -264,7 +269,8 @@ private struct TraktPendingChangesView: View {
                     Text(episode)
                         .font(.caption).foregroundStyle(.secondary)
                 }
-                Text(change.date, style: .relative).font(.caption).foregroundStyle(.secondary)
+                Text(change.date, format: .relative(presentation: .named)).font(.caption)
+                    .foregroundStyle(.secondary)
             }.accessibilityElement(children: .combine)
                 .swipeActions { Button("Discard", role: .destructive) { discarding = change } }
         }

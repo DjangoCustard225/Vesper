@@ -5,7 +5,6 @@ public struct AutomaticPictureInPicture: Sendable {
         case inactive, waiting, starting, active, restoring, stopping
 
         public var isPresented: Bool { self != .inactive && self != .waiting }
-        public var isTransitioning: Bool { self == .starting || self == .restoring || self == .stopping }
     }
 
     public enum BackgroundAction: Equatable, Sendable { case keepPlaying, waitForSystem, pause }

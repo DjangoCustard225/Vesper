@@ -80,6 +80,23 @@ def prepare():
         print(f"Prepared {name} {artifact['version']}", flush=True)
 
     apply_rate_patches(ROOT / "Dependencies/AetherEngine")
+    write_license_bundle()
+
+
+def write_license_bundle():
+    """Bundle the license texts every pinned artifact asks a distributing app to reproduce."""
+    engine = next(artifact for artifact in MANIFEST["artifacts"] if artifact["name"] == "AetherEngine")
+    parts = [f"AetherEngine {engine['version']}\n"
+             f"https://github.com/superuser404notfound/AetherEngine/tree/{engine['version']}\n"]
+    for artifact in MANIFEST["artifacts"]:
+        for relative in artifact["licenses"]:
+            text = (ROOT / "Dependencies" / artifact["name"] / relative).read_text().rstrip("\n")
+            parts.append(f"{artifact['name']} — {PurePosixPath(relative).name}\n\n{text}\n")
+    bundle = "\n\n".join(parts) + "\n"
+    target = ROOT / "Vesper/Resources/AetherEngine-LICENSE.txt"
+    if not target.exists() or target.read_text() != bundle:
+        target.write_text(bundle)
+        print("Updated AetherEngine-LICENSE.txt", flush=True)
 
 
 if __name__ == "__main__":

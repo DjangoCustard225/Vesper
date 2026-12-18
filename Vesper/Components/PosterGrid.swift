@@ -18,13 +18,11 @@ struct PosterCard: View {
                     Artwork(
                         url: item.poster,
                         decodeSize: ArtworkDecodeSize(
-                            width: geometry.size.width, height: geometry.size.height, scale: displayScale))
+                            width: geometry.size.width, height: geometry.size.height, scale: displayScale),
+                        fallback: ArtworkFallback.poster(for: item))
                 }
             }
             .clipShape(RoundedRectangle(cornerRadius: Design.posterCornerRadius, style: .continuous))
-            .overlay {
-                if showsDownloadProgress { LibraryDownloadOverlay(item: item).allowsHitTesting(false) }
-            }
             .overlay {
                 RoundedRectangle(cornerRadius: Design.posterCornerRadius, style: .continuous)
                     .strokeBorder(.white.opacity(0.18), lineWidth: 0.5)
@@ -33,15 +31,11 @@ struct PosterCard: View {
                 if watched { WatchedBadge().padding(8) }
             }
             .overlay(alignment: .topLeading) {
-                if downloaded
-                    && (!showsDownloadProgress
-                        || libraryDownload(for: item, records: store.downloads.records) == nil)
-                {
-                    DownloadedBadge().padding(8)
-                }
+                PosterDownloadBadge(item: item, downloaded: downloaded, showsProgress: showsDownloadProgress)
+                    .padding(8)
             }
             .frame(width: width, alignment: .topLeading)
-            .contentShape(Rectangle())
+            .contentShape(.interaction, Rectangle())
             .accessibilityRepresentation {
                 LibraryPosterAccessibility(
                     item: item, watched: watched, downloaded: downloaded,
@@ -63,8 +57,9 @@ private struct MediaStatusBadge: View {
     var body: some View {
         Image(systemName: systemImage).font(.system(size: 12, weight: .semibold))
             .foregroundStyle(.white).frame(width: 28, height: 28)
-            .background(.ultraThinMaterial, in: Circle())
-            .environment(\.colorScheme, .dark)
+            // A plain translucent disc: a material behind every badge blurs live on each scroll frame.
+            .background(Circle().fill(.black.opacity(0.5)))
+            .overlay(Circle().strokeBorder(.white.opacity(0.14), lineWidth: 0.5))
             .allowsHitTesting(false).accessibilityHidden(true)
     }
 }
@@ -75,36 +70,46 @@ struct MediaGrid: View {
     var onSelect: ((MediaItem) -> Void)? = nil
     var onViewDetails: ((MediaItem) -> Void)? = nil
     var showsDownloadProgress = false
+    /// Where an `onSelect` caller's own navigation zooms from. Links the grid makes itself use its own.
+    var zoomNamespace: Namespace.ID? = nil
     @State private var prefetch = ArtworkPrefetchState()
     @Environment(\.displayScale) private var displayScale
     @State private var availableWidth: CGFloat = 0
+    @Environment(\.posterWidth) private var posterWidth
+    @Namespace private var zoom
 
     private var decodeSize: ArtworkDecodeSize? {
         guard availableWidth > 0 else { return nil }
         let count = max(
-            1, floor((availableWidth + Design.posterSpacing) / (Design.posterWidth + Design.posterSpacing)))
-        let width = min(140, (availableWidth - Design.posterSpacing * (count - 1)) / count)
+            1, floor((availableWidth + Design.posterSpacing) / (posterWidth + Design.posterSpacing)))
+        let width = min(posterWidth * 1.4, (availableWidth - Design.posterSpacing * (count - 1)) / count)
         return ArtworkDecodeSize(width: width, height: width * 1.5, scale: displayScale)
     }
 
     var body: some View {
-        LazyVGrid(columns: Design.columns, alignment: .leading, spacing: 16) {
+        LazyVGrid(columns: Design.columns(posterWidth: posterWidth), alignment: .leading, spacing: 16) {
             ForEach(Array(items.enumerated()), id: \.element.key) { index, item in
                 Group {
                     if let onSelect {
                         Button {
                             onSelect(item)
                         } label: {
-                            PosterCard(item: item, showsDownloadProgress: showsDownloadProgress)
+                            if let zoomNamespace {
+                                PosterCard(item: item, showsDownloadProgress: showsDownloadProgress)
+                                    .zoomSource(item.key, in: zoomNamespace)
+                            } else {
+                                PosterCard(item: item, showsDownloadProgress: showsDownloadProgress)
+                            }
                         }
                     } else {
                         NavigationLink {
-                            DetailView(item: item)
+                            DetailView(item: item).zoomTransition(from: item.key, in: zoom)
                         } label: {
                             PosterCard(item: item, showsDownloadProgress: showsDownloadProgress)
+                                .zoomSource(item.key, in: zoom)
                         }
                     }
-                }.buttonStyle(.plain)
+                }.buttonStyle(.plain).hoverEffect(.lift)
                     .modifier(MediaContextMenu(item: item, onViewDetails: onViewDetails))
                     .id(item.key)
                     .onScrollVisibilityChange(threshold: 0.01) { visible in
@@ -133,6 +138,7 @@ private struct MediaGridPrefetch: ViewModifier {
 
     func body(content: Content) -> some View {
         content.prefetchArtwork(size == nil ? [] : prefetch.urls(items), size: size)
+            .preparesTitlePages(prefetch.visibleItems(items))
     }
 }
 
@@ -148,62 +154,31 @@ struct CatalogHeading: View {
     }
 }
 
-private func libraryDownload(for item: MediaItem, records: [DownloadRecord]) -> DownloadRecord? {
-    let candidates = records.filter { $0.phase != .completed && $0.media.isSameTitle(as: item) }
+func libraryDownload(for item: MediaItem, records: [DownloadRecord]) -> DownloadRecord? {
+    // Each poster in the Library runs this, so the title's identity is worked out once.
+    let aliases = MediaIdentity.aliases(item)
+    let candidates = records.filter {
+        $0.phase != .completed && $0.media.type == item.type
+            && !MediaIdentity.aliases($0.media).isDisjoint(with: aliases)
+    }
     let selected = DownloadTransferPresentation.preferredID(in: candidates, keeping: nil)
     return candidates.first { $0.id == selected }
 }
 
-private struct LibraryDownloadOverlay: View {
+/// The poster's top-left badge: progress while the title downloads (in the Library), then the
+/// downloaded arrow. A view of its own, so download progress redraws the badge, not the poster.
+private struct PosterDownloadBadge: View {
     @Environment(AppStore.self) private var store
     let item: MediaItem
+    let downloaded: Bool
+    let showsProgress: Bool
 
     var body: some View {
-        if let record = libraryDownload(for: item, records: store.downloads.records) {
-            LibraryDownloadIndicator(record: record)
+        if showsProgress, let record = libraryDownload(for: item, records: store.downloads.records) {
+            DownloadProgressBadge(record: record)
+        } else if downloaded {
+            DownloadedBadge()
         }
-    }
-}
-
-private struct LibraryDownloadIndicator: View {
-    @Environment(AppStore.self) private var store
-    let record: DownloadRecord
-    private var progress: DownloadProgress { store.downloads.progress(for: record) }
-    private var fraction: Double? {
-        DownloadTransferPresentation(record: record).fraction(
-            bytes: progress.bytes, total: progress.total, work: progress.work)
-    }
-
-    var body: some View {
-        ZStack {
-            Color.black.opacity(0.6)
-            VStack(spacing: 6) {
-                ZStack {
-                    Circle().stroke(.white.opacity(0.28), lineWidth: 3)
-                    if let fraction {
-                        Circle().trim(from: 0, to: fraction)
-                            .stroke(.white, style: StrokeStyle(lineWidth: 3, lineCap: .round))
-                            .rotationEffect(.degrees(-90))
-                        Text("\(Int((fraction * 100).rounded(.down)))%")
-                            .font(.system(size: 14, weight: .semibold)).monospacedDigit().minimumScaleFactor(
-                                0.7)
-                    } else if record.phase == .paused || record.phase == .pausing {
-                        Image(systemName: "pause.fill")
-                    } else if record.phase == .failed {
-                        Image(systemName: "exclamationmark.circle.fill")
-                    } else {
-                        ProgressView().tint(.white)
-                    }
-                }.frame(width: 58, height: 58)
-                if fraction != nil && (record.phase == .paused || record.phase == .pausing) {
-                    Image(systemName: "pause.fill").font(.caption.weight(.semibold))
-                } else if fraction != nil && record.phase == .failed {
-                    Image(systemName: "exclamationmark.circle.fill").font(.caption.weight(.semibold))
-                }
-            }.foregroundStyle(.white)
-        }
-        .clipShape(RoundedRectangle(cornerRadius: Design.posterCornerRadius, style: .continuous))
-        .accessibilityHidden(true)
     }
 }
 

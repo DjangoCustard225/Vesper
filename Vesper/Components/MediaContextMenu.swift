@@ -1,41 +1,78 @@
 import SwiftUI
 import VesperCore
 
+/// A poster's pop-up, as in Apple's TV app: the title's backdrop with its year, genre, rating and
+/// synopsis, and its options beside it.
 struct MediaContextMenu: ViewModifier {
+    @Environment(AppStore.self) private var store
     let item: MediaItem
     var onViewDetails: ((MediaItem) -> Void)? = nil
 
     func body(content: Content) -> some View {
-        content.contextMenu {
+        content.titlePreview(cornerRadius: Design.posterCornerRadius) {
+            TitlePreviewContent(
+                artwork: nonEmpty(item.poster) ?? nonEmpty(item.background),
+                fallbackArtwork: ArtworkFallback.poster(for: item),
+                artworkAspect: nonEmpty(item.poster) == nil ? 16 / 9 : 2 / 3, title: item.name,
+                details: Self.facts(item))
+        } actions: {
+            var actions: [TitlePreviewAction] = []
             if let onViewDetails {
-                Button("View Details", systemImage: "info.circle") { onViewDetails(item) }
+                actions.append(
+                    TitlePreviewAction(title: "View Details", systemImage: "info.circle") {
+                        onViewDetails(item)
+                    })
             }
-            MediaMenuActions(item: item)
+            return actions + MediaMenuActions.actions(for: item, store: store)
         }
+    }
+
+    private func nonEmpty(_ value: String?) -> String? {
+        value.flatMap { $0.isEmpty ? nil : $0 }
+    }
+
+    /// The year and the first genre, as the TV app shows them. Series list a span such as
+    /// "2019–2023"; the first year is enough here.
+    static func facts(_ item: MediaItem) -> [String?] {
+        let year = item.releaseInfo?.prefix { $0.isNumber }
+        return [year.map(String.init), item.genres?.first]
     }
 }
 
+/// A title's own options, offered in its pop-up and in its cards' options menus.
 struct MediaMenuActions: View {
     @Environment(AppStore.self) private var store
     let item: MediaItem
 
     var body: some View {
-        Group {
-            if WatchProgress.supports(item) {
-                let watched = store.isWatched(item)
-                Button(
-                    watched ? "Mark as Unwatched" : "Mark as Watched",
+        ForEach(Self.actions(for: item, store: store)) { action in
+            Button(action.title, systemImage: action.systemImage, action: action.perform)
+        }
+    }
+
+    static func actions(for item: MediaItem, store: AppStore) -> [TitlePreviewAction] {
+        var actions: [TitlePreviewAction] = []
+        if WatchProgress.supports(item) {
+            let watched = store.isWatched(item)
+            actions.append(
+                TitlePreviewAction(
+                    title: watched ? "Mark as Unwatched" : "Mark as Watched",
                     systemImage: watched ? "circle" : "checkmark.circle"
                 ) {
+                    Haptics.play(watched ? .light : .success)
+                    AppTips.usedTitleOptions()
                     store.setWatched(!watched, for: item)
-                }
-            }
-            Button(
-                store.contains(item) ? "Remove from Library" : "Add to Library",
-                systemImage: store.contains(item) ? "minus" : "plus"
-            ) {
-                store.toggleLibrary(item)
-            }
+                })
         }
+        let saved = store.contains(item)
+        actions.append(
+            TitlePreviewAction(
+                title: saved ? "Remove from Library" : "Add to Library", systemImage: saved ? "minus" : "plus"
+            ) {
+                Haptics.play(saved ? .light : .success)
+                AppTips.usedTitleOptions()
+                store.toggleLibrary(item)
+            })
+        return actions
     }
 }

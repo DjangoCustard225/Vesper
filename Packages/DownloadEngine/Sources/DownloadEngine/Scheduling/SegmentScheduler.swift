@@ -56,5 +56,4 @@ actor SegmentScheduler {
     private static let maxRequeues = 3
 
     var remainingCount: Int { max(0, pending.count - cursor) }
-    var totalCount: Int { pending.count }
 }

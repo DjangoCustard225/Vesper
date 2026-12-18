@@ -41,9 +41,6 @@ public struct Checkpoint: Codable, Sendable {
             try values.decodeIfPresent([String: String].self, forKey: .finalizedFilenames) ?? [:]
         decodedSizes = try values.decodeIfPresent([String: Int].self, forKey: .decodedSizes) ?? [:]
     }
-
-    /// Segments already resolved (won't be re-fetched).
-    public var resolvedSegmentIDs: Set<String> { completedSegmentIDs.union(missingSegmentIDs) }
 }
 
 actor CheckpointStore {

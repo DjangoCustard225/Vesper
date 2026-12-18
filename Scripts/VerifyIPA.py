@@ -109,7 +109,9 @@ def verify(ipa, root, *, unstripped=False, write_checksum=True, native_icon=Fals
         if any("VLCKit" in name for name in names):
             raise ValueError("A VLC framework or resource is unexpectedly packaged")
         symbols = commands.get("symbols", set())
-        if unstripped and not all(any(part in symbol for symbol in symbols)
+        # A build stripped as it links has no private symbols left; the engine's and adapter's
+        # Swift type metadata still names them.
+        if unstripped and not all(any(part in symbol for symbol in symbols) or part.encode() in executable
                    for part in ("12AetherEngine", "AetherPlaybackController")):
             raise ValueError("The AVPlayer engine or adapter is missing")
         binaries = [(actual["CFBundleExecutable"], commands)]

@@ -4,11 +4,22 @@ import UIKit
 
 struct AetherVideoSurface: View {
     let controller: AetherPlaybackController
+    /// The view on an external screen, which the external display binds itself. Nil on this device.
+    var externalSurface: AetherPlayerView?
+
+    /// Subtitles go wherever the picture is.
+    private var showsSubtitles: Bool {
+        externalSurface != nil || !controller.showsOnExternalDisplay
+    }
 
     var body: some View {
         ZStack {
-            AetherRenderSurface(controller: controller)
-            if !controller.pictureInPictureState.isPresented {
+            if let externalSurface {
+                ExternalRenderSurface(view: externalSurface)
+            } else {
+                AetherRenderSurface(controller: controller)
+            }
+            if !controller.pictureInPictureState.isPresented, showsSubtitles {
                 GeometryReader { geometry in
                     let cues = controller.activeSubtitleCues
                     let text = cues.compactMap(\.text).joined(separator: "\n")
@@ -23,7 +34,10 @@ struct AetherVideoSurface: View {
                     if !text.isEmpty {
                         VStack {
                             Spacer()
-                            Text(text).font(.system(size: 22, weight: .medium)).multilineTextAlignment(
+                            // A TV is seen from across the room, so its text grows with the screen.
+                            let size: CGFloat =
+                                externalSurface == nil ? 22 : max(22, geometry.size.height * 0.045)
+                            Text(text).font(.system(size: size, weight: .medium)).multilineTextAlignment(
                                 .center
                             )
                             .foregroundStyle(.white).padding(.horizontal, 8).padding(.vertical, 4)
@@ -60,6 +74,15 @@ private struct AetherRenderSurface: UIViewRepresentable {
         controller.attach(to: view)
         return view
     }
+
+    func updateUIView(_ uiView: AetherPlayerView, context: Context) {}
+}
+
+/// The external screen's view. ExternalDisplay binds it to the engine, so this only places it.
+private struct ExternalRenderSurface: UIViewRepresentable {
+    let view: AetherPlayerView
+
+    func makeUIView(context: Context) -> AetherPlayerView { view }
 
     func updateUIView(_ uiView: AetherPlayerView, context: Context) {}
 }

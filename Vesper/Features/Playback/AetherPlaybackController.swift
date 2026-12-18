@@ -25,13 +25,21 @@ final class AetherPlaybackController {
     private(set) var fillsScreen = false
     /// Cues on screen now. Published only when the set changes, not on every clock tick.
     private(set) var activeSubtitleCues: [SubtitleCue] = []
-    let pictureInPicture = NativePictureInPicture()
+    /// Replaced when a failed stream is opened again, as a failure shuts the previous one down.
+    private(set) var pictureInPicture = NativePictureInPicture()
     var pictureInPictureState: AutomaticPictureInPicture.State { pictureInPicture.state }
     private(set) var videoAspect: CGFloat = 16 / 9
+    /// The TV or display showing the video instead of this screen (AirPlay, or a cable), or nil.
+    private(set) var externalScreen: String?
+    /// The picture is in a window on a display connected by cable (see ExternalDisplay).
+    private(set) var showsOnExternalDisplay = false
 
     @ObservationIgnored private(set) var engine: AetherEngine?
     @ObservationIgnored private let url: URL
-    @ObservationIgnored private let resumeSeconds: Double
+    /// Where the stream opens: the saved resume point, then where it was when it failed.
+    @ObservationIgnored private var startPosition: Double
+    /// The picture's view, kept so a failed stream can be opened again in it.
+    @ObservationIgnored private weak var surface: AetherPlayerView?
     @ObservationIgnored private let isLive: Bool
     @ObservationIgnored private let mediaInfo: PlaybackMediaInfo?
     @ObservationIgnored private var nowPlaying: SystemNowPlaying?
@@ -41,6 +49,8 @@ final class AetherPlaybackController {
     @ObservationIgnored private let clock: () -> TimeInterval
     @ObservationIgnored private var subscriptions = Set<AnyCancellable>()
     @ObservationIgnored private var observers: [NSObjectProtocol] = []
+    @ObservationIgnored private var externalPlaybackObservation: NSKeyValueObservation?
+    @ObservationIgnored private var externalSurface: AetherPlayerView?
     @ObservationIgnored private var loadTask: Task<Void, Never>?
     @ObservationIgnored private var seekTask: Task<Void, Never>?
     @ObservationIgnored private var nativeAudioTask: Task<Void, Never>?
@@ -56,6 +66,16 @@ final class AetherPlaybackController {
     @ObservationIgnored private var wantsPlayback = true
     @ObservationIgnored private var resumesAfterInterruption = false
     @ObservationIgnored private var progressReporter = PlaybackProgressReporter()
+    /// Reconnects a stream that stopped mid-playback before showing that it couldn't play.
+    @ObservationIgnored private var recovery = PlaybackRecovery()
+    @ObservationIgnored private var recoveryTask: Task<Void, Never>?
+    /// Playing when the app paused it for leaving the screen, so it carries on when the app returns.
+    /// A pause of the person's own, from the player, the lock screen or Picture in Picture, clears it.
+    @ObservationIgnored private var resumesOnReturn = false
+    /// A seek made while the stream was opening, applied once it has.
+    @ObservationIgnored private var pendingSeek: Double?
+    private static let unplayable =
+        "This source could not be played. Try another source or an external player."
 
     init(
         url: URL, resumeSeconds: Double = 0, isLive: Bool = false,
@@ -66,7 +86,7 @@ final class AetherPlaybackController {
         clock: @escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }
     ) {
         self.url = url
-        self.resumeSeconds = resumeSeconds.isFinite && resumeSeconds > 0 ? resumeSeconds : 0
+        startPosition = resumeSeconds.isFinite && resumeSeconds > 0 ? resumeSeconds : 0
         self.isLive = isLive
         self.mediaInfo = mediaInfo
         self.onProgress = onProgress
@@ -85,15 +105,25 @@ final class AetherPlaybackController {
 
     func attach(to surface: AetherPlayerView) {
         guard !stopped else { return }
+        self.surface = surface
         if let engine {
             engine.bind(view: surface)
+            // The last view bound shows the picture, so an external screen keeps it.
+            if let externalSurface { engine.bind(view: externalSurface) }
             return
         }
         do {
             let engine = try AetherEngine()
             self.engine = engine
             engine.backgroundPlaybackEnabled = true
+            // A paused video keeps its pipeline in the background instead of the engine releasing it
+            // after 15 seconds, so coming back is instant rather than a reopen of the stream. If the
+            // system breaks it meanwhile, the stream reconnects where it was (see `recover`).
+            engine.retainsVideoPipelineWhenBackgrounded = true
             engine.ownsVideoNowPlayingSession = true
+            // Subtitles have no offset control here, so the engine keeps only its minimum reach of
+            // decoded bitmap cues (PGS, DVB, DVD) instead of a minute either side of the playhead.
+            engine.maximumSubtitleOffsetSeconds = 0
             engine.bind(view: surface)
             try activateAudio()
             if let mediaInfo { nowPlaying = SystemNowPlaying(owner: self, media: mediaInfo, isLive: isLive) }
@@ -101,9 +131,27 @@ final class AetherPlaybackController {
                 .sink { [weak self] in self?.synchronize() }.store(in: &subscriptions)
             engine.clock.$currentTime.throttle(for: .milliseconds(250), scheduler: RunLoop.main, latest: true)
                 .sink { [weak self] _ in self?.synchronize() }.store(in: &subscriptions)
+            // The engine makes a new player for each load. Each is watched for AirPlay to a TV.
+            engine.$currentAVPlayer.receive(on: RunLoop.main)
+                .sink { [weak self] player in self?.adoptPlayer(player) }.store(in: &subscriptions)
             observeAudioSession()
-            load(at: resumeSeconds)
+            load(at: startPosition)
         } catch { fail("The Aether player could not start. Try again or choose an external player.") }
+    }
+
+    /// Opens a failed stream again in this player, where it was, or at its resume point if it
+    /// never played. Returns false if the player can't, so the caller can start over instead.
+    func retry() -> Bool {
+        guard error != nil, !stopped, let surface else { return false }
+        if !isLive, timeline.elapsed > 1 { startPosition = timeline.elapsed }
+        error = nil
+        recovery = PlaybackRecovery()
+        scrobbleReporter = TraktPlaybackReporter()
+        pictureInPicture = NativePictureInPicture()
+        wantsPlayback = true
+        isBuffering = true
+        attach(to: surface)
+        return error == nil
     }
 
     private func activateAudio() throws {
@@ -113,7 +161,9 @@ final class AetherPlaybackController {
         audioSessionLease = PlaybackAudioOwnership.acquire()
     }
 
-    private func load(at position: Double) {
+    /// Opens the stream at `position`. Restoring reopens the session the engine already had, keeping
+    /// the audio language and subtitles picked, including downloaded ones; a fresh load picks them anew.
+    private func load(at position: Double, restoring: Bool = false) {
         guard let engine, !stopped else { return }
         loadTask?.cancel()
         seekTask?.cancel()
@@ -124,20 +174,43 @@ final class AetherPlaybackController {
         let url = url, isLive = isLive
         loadTask = Task { [weak self] in
             do {
-                try await engine.load(
-                    url: url, startPosition: position > 0 ? position : nil,
-                    options: LoadOptions(isLive: isLive, autoplay: false))
+                if restoring, engine.sessionReloadRefusal == nil {
+                    try await engine.reloadAtCurrentPosition()
+                } else {
+                    try await engine.load(
+                        url: url, startPosition: position > 0 ? position : nil,
+                        options: LoadOptions(isLive: isLive, autoplay: false))
+                }
                 try Task.checkCancellation()
                 guard let self, !self.stopped else { return }
+                // A restore reopens where the engine was; a seek made meanwhile, or a position the
+                // engine lost track of, moves it to where it should be.
+                let target = self.pendingSeek ?? (restoring ? position : nil)
+                self.pendingSeek = nil
+                if let target, !isLive, engine.canSeek, abs(engine.currentTime - target) > 1 {
+                    await engine.seek(to: target)
+                    try Task.checkCancellation()
+                    guard !self.stopped else { return }
+                }
                 self.loaded = true
+                self.recovery.opened(at: target ?? position)
                 if self.wantsPlayback {
                     self.applyPlaybackRate()
                     engine.play()
+                } else {
+                    // A restore can come back playing; it stays paused if it was.
+                    engine.pause()
                 }
                 self.synchronize()
             } catch is CancellationError {} catch {
-                guard !Task.isCancelled else { return }
-                self?.fail("This source could not be played. Try another source or an external player.")
+                guard !Task.isCancelled, let self else { return }
+                // A reconnect or restore that couldn't reopen a stream that has played tries again,
+                // until its tries run out. A stream that never opened shows its failure at once.
+                if restoring || self.recovery.isRecovering {
+                    self.recover()
+                } else {
+                    self.fail(Self.unplayable)
+                }
             }
         }
     }
@@ -160,8 +233,8 @@ final class AetherPlaybackController {
             return
         }
         guard loaded else { return }
-        if !engine.isSessionReady {
-            load(at: timeline.elapsed)
+        if !engine.isSessionReady || engine.needsForegroundVideoRestore {
+            load(at: timeline.elapsed, restoring: true)
             return
         }
         applyPlaybackRate()
@@ -171,6 +244,7 @@ final class AetherPlaybackController {
 
     func pause() {
         guard !stopped else { return }
+        resumesOnReturn = false
         reportProgress(force: true)
         wantsPlayback = false
         isBoosting = false
@@ -189,6 +263,11 @@ final class AetherPlaybackController {
         seekTask?.cancel()
         timeline = PlaybackTimeline(elapsed: seconds, duration: timeline.duration, isSeekable: true)
         nowPlaying?.update()
+        // While the stream is reconnecting or opening, it goes to the new spot once it has.
+        guard loaded, recoveryTask == nil, !engine.needsForegroundVideoRestore else {
+            pendingSeek = seconds
+            return
+        }
         seekTask = Task { [weak self] in
             await engine.seek(to: seconds)
             guard !Task.isCancelled else { return }
@@ -261,9 +340,65 @@ final class AetherPlaybackController {
         engine?.videoGravity = fill ? .resizeAspectFill : .resizeAspect
     }
 
-    var externalPlaybackActive: Bool { engine?.currentAVPlayer?.isExternalPlaybackActive == true }
+    /// The video is on another screen, by AirPlay or by cable, so picture in picture has nothing to show.
+    var externalPlaybackActive: Bool { showsOnExternalDisplay || airPlayActive }
+
+    private var airPlayActive: Bool { engine?.currentAVPlayer?.isExternalPlaybackActive == true }
+
+    /// Moves the picture to a view on an external screen. Unbinding it returns the picture here.
+    func attachExternal(_ surface: AetherPlayerView) {
+        guard !stopped, let engine else { return }
+        externalSurface = surface
+        engine.bind(view: surface)
+        showsOnExternalDisplay = true
+        updateExternalScreen()
+    }
+
+    func detachExternal(_ surface: AetherPlayerView) {
+        guard externalSurface === surface else { return }
+        externalSurface = nil
+        engine?.unbind(view: surface)
+        showsOnExternalDisplay = false
+        updateExternalScreen()
+    }
+
+    private func adoptPlayer(_ player: AVPlayer?) {
+        externalPlaybackObservation?.invalidate()
+        externalPlaybackObservation = nil
+        guard let player else {
+            updateExternalScreen()
+            return
+        }
+        player.allowsExternalPlayback = true
+        externalPlaybackObservation = player.observe(\.isExternalPlaybackActive) { [weak self] _, _ in
+            Task { @MainActor in self?.updateExternalScreen() }
+        }
+        updateExternalScreen()
+    }
+
+    /// Names the screen now showing the video, from the audio route that goes with it.
+    private func updateExternalScreen() {
+        guard !stopped, externalPlaybackActive else {
+            if externalScreen != nil { externalScreen = nil }
+            return
+        }
+        let output = AVAudioSession.sharedInstance().currentRoute.outputs.first {
+            $0.portType == .airPlay || $0.portType == .HDMI
+        }
+        let name =
+            output.map { $0.portType == .HDMI ? "External Display" : $0.portName } ?? "External Display"
+        if externalScreen != name { externalScreen = name }
+    }
 
     func setPictureInPicture(_ active: Bool) { engine?.pictureInPictureActive = active }
+
+    /// Pauses because the app left the screen with no Picture in Picture to carry on in.
+    func pauseForBackground() {
+        guard !stopped else { return }
+        let playing = wantsPlayback && !hasEnded && error == nil
+        pause()
+        resumesOnReturn = playing
+    }
 
     func enteredBackground() {
         guard !stopped else { return }
@@ -275,6 +410,18 @@ final class AetherPlaybackController {
     func enteredForeground() {
         guard !stopped else { return }
         pictureInPicture.enteredForeground()
+        // A video left paused in the background has its picture released by the engine after a short
+        // while, to spare the system's decoders. It's rebuilt now, still paused, so the picture,
+        // scrubbing and the play button are all ready when the player is seen again.
+        // One still opening has no position of its own yet; the engine settles it once it opens.
+        if let engine, loaded, error == nil, recoveryTask == nil, engine.needsForegroundVideoRestore {
+            load(at: timeline.elapsed, restoring: true)
+        }
+        // Carry on where it was, as it was paused only because the app went away.
+        if resumesOnReturn {
+            resumesOnReturn = false
+            if error == nil, !isPlaying { togglePlayback() }
+        }
         synchronize()
     }
 
@@ -308,6 +455,8 @@ final class AetherPlaybackController {
     private func cancelWork() {
         loadTask?.cancel()
         loadTask = nil
+        recoveryTask?.cancel()
+        recoveryTask = nil
         seekTask?.cancel()
         seekTask = nil
         nativeAudioTask?.cancel()
@@ -321,6 +470,11 @@ final class AetherPlaybackController {
     }
 
     private func releaseEngine() {
+        externalPlaybackObservation?.invalidate()
+        externalPlaybackObservation = nil
+        externalSurface = nil
+        showsOnExternalDisplay = false
+        externalScreen = nil
         nowPlaying?.invalidate()
         nowPlaying = nil
         let engine = engine
@@ -341,7 +495,7 @@ final class AetherPlaybackController {
     private func synchronize() {
         guard let engine, !stopped, error == nil else { return }
         if case .error = engine.state {
-            fail("This source could not be played. Try another source or an external player.")
+            recover()
             return
         }
         // Observation notifies on every assignment, equal or not; this runs several times a second,
@@ -353,10 +507,14 @@ final class AetherPlaybackController {
             elapsed: engine.isSeeking ? engine.seekTarget ?? engine.currentTime : engine.currentTime,
             duration: engine.duration, isSeekable: seekable)
         if timeline != newTimeline { timeline = newTimeline }
+        if !engine.isSeeking { recovery.played(to: newTimeline.elapsed) }
         let buffering = engine.isBuffering || (!engine.isSessionReady && !hasEnded)
         if isBuffering != buffering { isBuffering = buffering }
         let playing = engine.state == .playing || (engine.state == .seeking && wantsPlayback)
         if isPlaying != playing { isPlaying = playing }
+        // Playback the system resumed itself (the Picture in Picture window, the lock screen, the end of
+        // an interruption) never passes through togglePlayback, and hold for 2× is refused until it's set.
+        if engine.state == .playing { wantsPlayback = true }
         if engine.videoRoute == .remoteBypass {
             synchronizeNativeAudio(engine.currentAVPlayer?.currentItem)
         } else {
@@ -451,6 +609,30 @@ final class AetherPlaybackController {
         if finishing, let event = scrobbleReporter.finish() { onScrobble(event) }
     }
 
+    /// Reopens a stream that stopped mid-playback where it was, after a short wait, showing it as
+    /// buffering meanwhile. Shows the failure if the stream never played, can't pick up where it
+    /// was, or has used up its tries.
+    private func recover() {
+        guard recoveryTask == nil, !stopped, error == nil else { return }
+        // A video carries on where it was; a live stream picks up wherever it is now.
+        guard isLive || timeline.isSeekable, let delay = recovery.nextDelay() else {
+            fail(Self.unplayable)
+            return
+        }
+        loadTask?.cancel()
+        seekTask?.cancel()
+        loaded = false
+        isBoosting = false
+        isPlaying = false
+        isBuffering = true
+        recoveryTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(delay))
+            guard !Task.isCancelled, let self, !self.stopped else { return }
+            self.recoveryTask = nil
+            self.load(at: self.isLive ? 0 : self.timeline.elapsed, restoring: true)
+        }
+    }
+
     private func fail(_ message: String) {
         guard !stopped, error == nil else { return }
         reportProgress(force: true)
@@ -509,6 +691,8 @@ final class AetherPlaybackController {
                 {
                     Task { @MainActor in self?.pause() }
                 }
+                // The screen's name comes with the route, which can settle after the video moves.
+                Task { @MainActor in self?.updateExternalScreen() }
             })
     }
 }

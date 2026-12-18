@@ -7,6 +7,9 @@ final class NetworkWire: NNTPWire, @unchecked Sendable {
     private let connection: NWConnection
     private let lock = NSLock()
     private var closed = false
+    /// Set when the system reports the connection gone after it was ready: a network change, the
+    /// provider closing an idle socket, or iOS reclaiming sockets while the app was suspended.
+    private var dropped = false
     private var pending: [UUID: @Sendable () -> Void] = [:]
     private static let queue = DispatchQueue(label: "app.vesper.usenet.nntp", attributes: .concurrent)
     init(provider: UsenetProvider) throws {
@@ -28,6 +31,8 @@ final class NetworkWire: NNTPWire, @unchecked Sendable {
         return (id, result)
     }
     private func finished(_ id: UUID) { lock.lock(); pending[id] = nil; lock.unlock() }
+    var isOpen: Bool { lock.lock(); defer { lock.unlock() }; return !closed && !dropped }
+    private func markDropped() { lock.lock(); dropped = true; lock.unlock() }
     func connect() async throws {
         try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
             let (id, result) = register(continuation)
@@ -35,7 +40,10 @@ final class NetworkWire: NNTPWire, @unchecked Sendable {
                 switch state {
                 case .ready: result.finish(.success(())); self?.finished(id)
                 case .failed, .waiting, .cancelled:
+                    self?.markDropped()
                     result.finish(.failure(UsenetError.connection)); self?.finished(id)
+                    // Gone after it was ready: end any send or receive still waiting on it now.
+                    if case .waiting = state {} else { self?.close() }
                 default: break
                 }
             }

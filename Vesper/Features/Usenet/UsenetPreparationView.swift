@@ -122,18 +122,20 @@ struct UsenetPreparationScreen: UIViewControllerRepresentable {
         private var dismissing = false
         private var cancelled = false
         private var observationID = UUID()
+        private var activation: NotificationCenter.ObservationToken?
         override func viewDidLoad() {
             super.viewDidLoad()
-            NotificationCenter.default.addObserver(
-                self, selector: #selector(synchronize), name: UIApplication.didBecomeActiveNotification,
-                object: nil)
+            let center = NotificationCenter.default
+            activation = center.addObserver(of: UIApplication.self, for: .didBecomeActive) { [weak self] _ in
+                self?.synchronize()
+            }
         }
-        isolated deinit { NotificationCenter.default.removeObserver(self) }
+        isolated deinit { activation.map(NotificationCenter.default.removeObserver) }
         override func viewDidAppear(_ animated: Bool) {
             super.viewDidAppear(animated)
             synchronize()
         }
-        @objc func synchronize() {
+        func synchronize() {
             guard !dismissing, let update else { return }
             let observation = UUID()
             observationID = observation
@@ -169,7 +171,7 @@ struct UsenetPreparationScreen: UIViewControllerRepresentable {
             guard presenter.presentedViewController == nil, !presenter.isBeingDismissed else { return }
             if presenter.isBeingPresented {
                 presenter.transitionCoordinator?.animate(alongsideTransition: nil) { [weak self] _ in
-                    DispatchQueue.main.async { self?.synchronize() }
+                    Task { @MainActor in self?.synchronize() }
                 }
                 return
             }
@@ -177,6 +179,7 @@ struct UsenetPreparationScreen: UIViewControllerRepresentable {
             screen.modalPresentationStyle = .fullScreen
             screen.isModalInPresentation = true
             self.screen = screen
+            OrientationLock.hold()
             presenter.present(screen, animated: !update.reduceMotion) { [weak self] in
                 self?.synchronize()
             }
@@ -191,6 +194,7 @@ struct UsenetPreparationScreen: UIViewControllerRepresentable {
             screen.dismiss(animated: update?.reduceMotion != true) { [weak self] in
                 guard let self else { return }
                 self.screen = nil; self.dismissing = false
+                OrientationLock.release()
                 self.update?.onDismiss()
                 if self.update?.isActive() == true && !self.cancelled { self.synchronize() }
             }

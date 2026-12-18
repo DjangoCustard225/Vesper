@@ -9,7 +9,7 @@ import Foundation
     }
 
     /// The latest activity for a show wins. An unfinished episode or whole-show mark blocks older plays.
-    public static func homeSeeds(in history: WatchProgress, limit: Int = 20) -> [Seed] {
+    nonisolated public static func homeSeeds(in history: WatchProgress, limit: Int = 20) -> [Seed] {
         guard limit > 0 else { return [] }
         var seen = Set<String>()
         var result: [Seed] = []
@@ -30,7 +30,7 @@ import Foundation
         return result
     }
 
-    public static func currentEpisode(
+    nonisolated public static func currentEpisode(
         media: MediaItem, videoID: String, episode: Episode? = nil, knownEpisodes: [Episode] = []
     ) -> Episode? {
         guard media.type == "series", WatchProgress.supports(media) else { return nil }
@@ -113,16 +113,27 @@ import Foundation
         return nil
     }
 
-    public static func shouldOffer(timeline: PlaybackTimeline, ended: Bool) -> Bool {
-        ended
-            || (timeline.isSeekable && timeline.duration > 0
-                && timeline.remaining <= min(30, timeline.duration * 0.05))
+    /// With `creditsStart` (from IntroDB), the next episode is offered when the credits begin;
+    /// otherwise in the last 30 seconds.
+    public static func shouldOffer(
+        timeline: PlaybackTimeline, ended: Bool, creditsStart: Double? = nil
+    ) -> Bool {
+        if ended { return true }
+        guard timeline.isSeekable, timeline.duration > 0 else { return false }
+        if let creditsStart, timeline.elapsed >= creditsStart { return true }
+        return timeline.remaining <= min(30, timeline.duration * 0.05)
     }
 
     private static func hasAired(_ episode: Episode, now: Date) -> Bool {
         guard let value = episode.released, !value.isEmpty else { return true }
         guard let date = releaseDate(of: episode) else { return false }
         return date <= now
+    }
+
+    /// Aired within the past week: recent enough to call out as new.
+    public static func isNewEpisode(_ episode: Episode, now: Date = Date()) -> Bool {
+        guard let date = releaseDate(of: episode), date <= now else { return false }
+        return now.timeIntervalSince(date) < 7 * 86_400
     }
 
     /// The episode's air date, from a full timestamp or a "yyyy-MM-dd" day.

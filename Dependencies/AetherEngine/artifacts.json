@@ -2,19 +2,22 @@
   "artifacts": [
     {
       "name": "AetherEngine",
-      "version": "7.36.0",
-      "url": "https://codeload.github.com/superuser404notfound/AetherEngine/tar.gz/refs/tags/7.36.0",
-      "sha256": "ecd4e91a359be7ba105327fb30e6246b39cf639cca97bf986189380c88234e2f",
+      "version": "7.83.1",
+      "url": "https://codeload.github.com/superuser404notfound/AetherEngine/tar.gz/refs/tags/7.83.1",
+      "sha256": "1d0da23235672743ff587ee3888c8a28a1e2a2312d1145a4d4dc70e7a7cea48c",
       "sources": [
         "Sources/AetherEngine"
       ],
-      "frameworks": []
+      "frameworks": [],
+      "licenses": [
+        "LICENSE"
+      ]
     },
     {
       "name": "FFmpegBuild",
-      "version": "3.7.1",
-      "url": "https://codeload.github.com/superuser404notfound/FFmpegBuild/tar.gz/refs/tags/3.7.1",
-      "sha256": "425e850da64fd077cbae6cfa6505398198ea8819fba25608e71263ad21eaa098",
+      "version": "4.1.4",
+      "url": "https://codeload.github.com/superuser404notfound/FFmpegBuild/tar.gz/refs/tags/4.1.4",
+      "sha256": "fb8b5b241568eba9b62199b476860911b2f22e2054d0e18790b9d62c06139871",
       "sources": [
         "Sources/AetherFFmpegBuild"
       ],
@@ -28,36 +31,25 @@
         "Sources/AetherLibdav1d.xcframework",
         "Sources/AetherLibzimg.xcframework",
         "Sources/AetherLibzvbi.xcframework"
+      ],
+      "licenses": [
+        "LICENSE",
+        "LICENSES/dav1d.BSD-2-Clause.txt",
+        "LICENSES/zimg.WTFPL.txt",
+        "LICENSES/libzvbi-ure.MIT.txt"
       ]
     },
     {
       "name": "LibDovi",
-      "version": "2.1.0",
-      "url": "https://codeload.github.com/superuser404notfound/LibDovi/tar.gz/refs/tags/2.1.0",
-      "sha256": "4e09d1981fe1e4f38bd5f7a7d8909a60c859096eb9cd83cff4fb3be3fe3f7e88",
+      "version": "2.2.0",
+      "url": "https://codeload.github.com/superuser404notfound/LibDovi/tar.gz/refs/tags/2.2.0",
+      "sha256": "3025fae18a552a3962ec59491cf9cfce770973a5e1179b47818a5b0dcc8bcbd4",
       "sources": [],
       "frameworks": [
         "Dovi.xcframework"
-      ]
-    },
-    {
-      "name": "LibTrueHD",
-      "version": "2.3.0",
-      "url": "https://codeload.github.com/superuser404notfound/LibTrueHD/tar.gz/refs/tags/2.3.0",
-      "sha256": "25120dad09062e77a4edf589e3b915a6a17d173b2071c607d2d9245e1d2ba924",
-      "sources": [],
-      "frameworks": [
-        "TrueHD.xcframework"
-      ]
-    },
-    {
-      "name": "LibDTSX",
-      "version": "1.0.1",
-      "url": "https://codeload.github.com/superuser404notfound/LibDTSX/tar.gz/refs/tags/1.0.1",
-      "sha256": "f0ebf1c6b689cf52e085d3f8c63f632e9ce862a7f0cd167dcc2348baced367f1",
-      "sources": [],
-      "frameworks": [
-        "DTSX.xcframework"
+      ],
+      "licenses": [
+        "LICENSE"
       ]
     }
   ]

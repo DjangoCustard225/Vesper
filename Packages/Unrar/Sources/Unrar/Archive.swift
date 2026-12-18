@@ -108,7 +108,8 @@ public struct Archive: Sendable {
 
         init(_ uncompressedSize: UInt64, _ callback: @escaping (Data, Progress) -> Void) {
             self.callback = callback
-            self.progress = Progress(totalUnitCount: Int64(uncompressedSize))
+            // A damaged or crafted header can declare a size above Int64.max; clamp it rather than trap.
+            self.progress = Progress(totalUnitCount: Int64(clamping: uncompressedSize))
         }
     }
 

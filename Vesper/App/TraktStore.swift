@@ -36,6 +36,9 @@ final class TraktStore {
     @ObservationIgnored private var rateLimitedUntil = Date.distantPast
     @ObservationIgnored private var watchedProgressRefreshes: [String: Date] = [:]
     @ObservationIgnored private var watchedProgressInFlight = Set<String>()
+    /// Keychain couldn't be read at launch, as before the first unlock; it's read again later.
+    @ObservationIgnored private var tokensUnreadable = false
+    @ObservationIgnored private var lastVerified = Date.distantPast
 
     var enabled: Bool { TrackingService.current == .trakt }
     func pauseTracking() {
@@ -48,6 +51,7 @@ final class TraktStore {
     var connectionRevision: UUID { generation }
 
     init() {
+        FreshInstall.signOutOfTrackingIfNeeded()
         syncHistory = UserDefaults.standard.object(forKey: "traktSyncHistory") as? Bool ?? true
         scrobbling = UserDefaults.standard.object(forKey: "traktScrobbling") as? Bool ?? true
         let repository = TraktStateRepository(
@@ -58,10 +62,7 @@ final class TraktStore {
             self.error = error.localizedDescription
         }
         var tokens: TraktTokens?
-        do { tokens = try SecureStorage.load(.traktTokens) } catch {
-            writable = false
-            self.error = error.localizedDescription
-        }
+        do { tokens = try SecureStorage.load(.traktTokens) } catch { tokensUnreadable = true }
         isConnected = tokens != nil
         client = TraktClient(tokens: tokens) { value in
             if let value {
@@ -107,12 +108,25 @@ final class TraktStore {
                             await synchronize(history: history, force: true)
                             return
                         }
-                    } catch TraktError.rateLimited(let delay) { interval = max(interval + 1, delay) }
+                    } catch TraktError.rateLimited(let delay) {
+                        interval = max(interval + 1, delay)
+                    } catch TraktError.http(let status) where status >= 500 {
+                        // A Trakt outage mid-approval: keep the code and ask again.
+                        interval = min(60, interval * 2)
+                    } catch let failure as URLError where Self.transient.contains(failure.code) {
+                        // Switching to the browser to approve can drop the connection for a moment.
+                        interval = min(60, interval * 2)
+                    }
                 }
                 throw TraktError.authorizationExpired
             } catch is CancellationError {} catch { self.error = error.localizedDescription }
         }
     }
+
+    private static let transient: Set<URLError.Code> = [
+        .networkConnectionLost, .timedOut, .notConnectedToInternet, .cannotConnectToHost, .cannotFindHost,
+        .dnsLookupFailed,
+    ]
 
     func cancelSignIn() {
         authorizationTask?.cancel()
@@ -121,7 +135,47 @@ final class TraktStore {
 
     func resume(history: WatchProgressController) async {
         active = true
+        await reloadTokensIfNeeded()
         await synchronize(history: history)
+    }
+
+    /// Reads the sign-in again if Keychain was locked when Vesper started.
+    private func reloadTokensIfNeeded() async {
+        guard tokensUnreadable else { return }
+        let tokens: TraktTokens?
+        do { tokens = try SecureStorage.load(.traktTokens) } catch { return }
+        tokensUnreadable = false
+        guard let tokens, !isConnected else { return }
+        await client.adopt(tokens)
+        isConnected = true
+    }
+
+    /// Asks Trakt whether the saved sign-in still works, so Settings never shows a dead one as
+    /// connected. Being offline or a Trakt outage leaves the status as it is. Runs at most every
+    /// ten minutes unless `force`d, as when the Trakt page opens.
+    func verify(force: Bool = false) async {
+        await reloadTokensIfNeeded()
+        guard isConnected, !isAuthorizing, force || Date().timeIntervalSince(lastVerified) > 600 else {
+            return
+        }
+        let revision = generation
+        do {
+            _ = try await client.account()
+            guard generation == revision else { return }
+            lastVerified = Date()
+            if needsReconnect {
+                needsReconnect = false
+                error = nil
+            }
+        } catch TraktError.reconnect {
+            guard generation == revision else { return }
+            lastVerified = Date()
+            needsReconnect = true
+            error = TraktError.reconnect.localizedDescription
+        } catch TraktError.notConnected {
+            guard generation == revision else { return }
+            isConnected = false
+        } catch {}
     }
 
     func refreshWatchedEpisodes(for media: MediaItem, history: WatchProgressController) async {

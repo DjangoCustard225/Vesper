@@ -50,6 +50,9 @@ public final class DetailLoadingController {
 
     public var media: MediaItem { full ?? item }
 
+    /// Whether this model already finished loading under the given configuration.
+    public func isLoaded(for context: String) -> Bool { loadedContext == context }
+
     public var isLive: Bool { media.type == "tv" || media.behaviorHints?.isLive == true }
 
     public var seasons: [Int] {
@@ -94,6 +97,12 @@ public final class DetailLoadingController {
         initialEpisodeRequestID = UUID()
         seasonLoading = false
         seasonError = nil
+        // A title that already carries its IMDb or TMDB ID needs nothing from its add-on to be
+        // looked up, so its details are fetched alongside the add-on's rather than after them.
+        let early = enrich.flatMap { enrich in
+            Self.enrichesEarly(item) ? Task { try await enrich(item) } : nil
+        }
+        defer { early?.cancel() }
         let (result, failure) = await metadata(item)
         guard !Task.isCancelled, generation == current else { return }
         full = result
@@ -101,10 +110,26 @@ public final class DetailLoadingController {
         loading = false
         if season == nil { season = resumeRecord?.season }
         if season == nil { season = seasons.first(where: { $0 > 0 }) ?? seasons.first }
-        if let enrich { await refreshEnrichment(using: enrich) }
+        if let early {
+            await refreshEnrichment { _ in
+                try await withTaskCancellationHandler {
+                    try await early.value
+                } onCancel: {
+                    early.cancel()
+                }
+            }
+        } else if let enrich {
+            await refreshEnrichment(using: enrich)
+        }
         if !Task.isCancelled, generation == current, error == nil, metadataError == nil {
             loadedContext = context
         }
+    }
+
+    private static func enrichesEarly(_ item: MediaItem) -> Bool {
+        (item.type == "movie" || item.type == "series")
+            && (MediaIdentity.validIMDb(item.id) != nil || MediaIdentity.validIMDb(item.imdbID) != nil
+                || MediaIdentity.tmdbID(item) != nil)
     }
 
     public func refreshEnrichment(using fetch: @MainActor (MediaItem) async throws -> MetadataEnrichment?)

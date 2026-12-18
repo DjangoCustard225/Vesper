@@ -4,11 +4,22 @@ import Foundation
 /// The scheduler callback transfers ownership to the main actor before the task is used.
 private final class WidgetRefreshTaskBox: @unchecked Sendable {
     let value: BGAppRefreshTask
+    private let lock = NSLock()
+    private var completed = false
     init(_ value: BGAppRefreshTask) { self.value = value }
+
+    /// Reports the result once, from whichever comes first: the work finishing or iOS ending it.
+    func complete(success: Bool) {
+        lock.lock()
+        defer { lock.unlock() }
+        guard !completed else { return }
+        completed = true
+        value.setTaskCompleted(success: success)
+    }
 }
 
-/// Keeps the widgets current while Vesper isn't open: pulls watch progress from Trakt or SIMKL and
-/// the sync folder, and looks for newly aired episodes.
+/// Keeps the widgets current while Vesper isn't open: pulls watch progress from Trakt or SIMKL, and
+/// looks for newly aired episodes.
 /// iOS decides when this runs, based on how often Vesper is used.
 @MainActor
 enum WidgetRefresh {
@@ -26,7 +37,7 @@ enum WidgetRefresh {
             let box = WidgetRefreshTaskBox(task)
             MainActor.assumeIsolated {
                 guard let store else {
-                    box.value.setTaskCompleted(success: false)
+                    box.complete(success: false)
                     return
                 }
                 run(box, store: store)
@@ -49,12 +60,16 @@ enum WidgetRefresh {
             case .simkl: await store.syncSimkl()
             case .none: break
             }
-            await store.folderSync.syncAndWait(store: store)
             await WidgetPublisher.shared.publish(store: store, refreshUpNext: true)
             await store.flushWatchProgress()
             await store.flushLibrary()
-            box.value.setTaskCompleted(success: !Task.isCancelled)
+            box.complete(success: !Task.isCancelled)
         }
-        box.value.expirationHandler = { work.cancel() }
+        // iOS wants the task finished as soon as it expires, not once the cancelled work winds down,
+        // or it may end Vesper in the background.
+        box.value.expirationHandler = {
+            work.cancel()
+            box.complete(success: false)
+        }
     }
 }

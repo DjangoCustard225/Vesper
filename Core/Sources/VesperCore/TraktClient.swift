@@ -79,6 +79,15 @@ public actor TraktClient {
         return value.user
     }
 
+    /// Whether the client holds an account token.
+    public var hasTokens: Bool { tokens != nil }
+
+    /// Takes tokens read after launch, for when Keychain was still locked as the app started.
+    public func adopt(_ value: TraktTokens) {
+        guard tokens == nil else { return }
+        tokens = value
+    }
+
     public func disconnect() async throws {
         let previous = tokens
         // Local deletion happens before any network work; failed revocation cannot keep syncing enabled.

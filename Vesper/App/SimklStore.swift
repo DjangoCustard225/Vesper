@@ -6,6 +6,8 @@ import VesperCore
 final class SimklStore {
     private(set) var isConnected = false
     private(set) var isAuthorizing = false
+    /// SIMKL rejected the saved sign-in; the user needs to sign in again.
+    private(set) var needsReconnect = false
     private(set) var deviceCode: SimklDeviceCode?
     var error: String?
     var scrobbling: Bool {
@@ -22,12 +24,11 @@ final class SimklStore {
     @ObservationIgnored private var delivery: Task<Void, Never>?
 
     init() {
+        FreshInstall.signOutOfTrackingIfNeeded()
         scrobbling = UserDefaults.standard.object(forKey: "simklScrobbling") as? Bool ?? true
         syncWatched = UserDefaults.standard.object(forKey: "simklSyncWatched") as? Bool ?? true
         var tokens: SimklTokens?
-        do { tokens = try SecureStorage.load(.simklTokens) } catch {
-            writable = false; self.error = error.localizedDescription
-        }
+        do { tokens = try SecureStorage.load(.simklTokens) } catch { tokensUnreadable = true }
         isConnected = tokens != nil
         let url = LibraryStorage.url.deletingLastPathComponent().appendingPathComponent("simkl-sync.json")
         storage = SimklSyncStorage(repository: SimklSyncRepository(url: url))
@@ -49,9 +50,54 @@ final class SimklStore {
     @ObservationIgnored private var authorizationTask: Task<Void, Never>?
     @ObservationIgnored private var retryTask: Task<Void, Never>?
     @ObservationIgnored private var nextSync = Date.distantPast
+    /// Keychain couldn't be read at launch, as before the first unlock; it's read again later.
+    @ObservationIgnored private var tokensUnreadable = false
+    @ObservationIgnored private var lastVerified = Date.distantPast
     var enabled: Bool { TrackingService.current == .simkl }
 
     func suspendSync() { retryTask?.cancel(); syncTask?.cancel() }
+
+    /// Reads the sign-in again if Keychain was locked when Vesper started.
+    private func reloadTokensIfNeeded() async {
+        guard tokensUnreadable else { return }
+        let tokens: SimklTokens?
+        do { tokens = try SecureStorage.load(.simklTokens) } catch { return }
+        tokensUnreadable = false
+        guard let tokens, !isConnected else { return }
+        await client.adopt(tokens)
+        isConnected = true
+    }
+
+    /// Asks SIMKL whether the saved sign-in still works, so Settings never shows a dead one as
+    /// connected. Being offline or a SIMKL outage leaves the status as it is. Runs at most every
+    /// ten minutes unless `force`d, as when the SIMKL page opens.
+    func verify(force: Bool = false) async {
+        await reloadTokensIfNeeded()
+        guard isConnected, !isAuthorizing, force || Date().timeIntervalSince(lastVerified) > 600 else {
+            return
+        }
+        let current = revision
+        do {
+            _ = try await client.accountID()
+            guard revision == current else { return }
+            lastVerified = Date()
+            if needsReconnect {
+                needsReconnect = false
+                error = nil
+            }
+        } catch SimklError.reconnect {
+            guard revision == current else { return }
+            lastVerified = Date()
+            markNeedsReconnect()
+        } catch {}
+    }
+
+    private func markNeedsReconnect() {
+        needsReconnect = true
+        error = SimklError.reconnect.localizedDescription
+        retryTask?.cancel()
+        retryTask = nil
+    }
 
     func pause() {
         revision = UUID()
@@ -97,7 +143,9 @@ final class SimklStore {
     }
 
     func synchronize(history: WatchProgressController, force: Bool = false) async {
-        guard enabled, isConnected, writable, syncWatched, force || Date() >= nextSync else { return }
+        await reloadTokensIfNeeded()
+        guard enabled, isConnected, !needsReconnect, writable, syncWatched, force || Date() >= nextSync
+        else { return }
         if let syncTask { await syncTask.value; return }
         let current = revision
         let task = Task { [self] in
@@ -137,7 +185,11 @@ final class SimklStore {
                 guard enabled, syncWatched, revision == current else { return }
                 nextSync = Date().addingTimeInterval(60)
                 error = unmatched ? SimklError.unidentified.localizedDescription : nil
-            } catch is CancellationError {} catch {
+            } catch is CancellationError {} catch SimklError.reconnect {
+                // Retrying can't fix a rejected sign-in; it waits for the user to sign in again.
+                guard revision == current else { return }
+                markNeedsReconnect()
+            } catch {
                 guard revision == current else { return }
                 self.error = error.localizedDescription
                 nextSync = Date().addingTimeInterval(60)
@@ -178,7 +230,7 @@ final class SimklStore {
     }
 
     func startAuthorization() {
-        guard authorizationTask == nil, !isConnected, writable else { return }
+        guard authorizationTask == nil, !isConnected || needsReconnect, writable else { return }
         authorizationTask = Task {
             await authorize()
             authorizationTask = nil
@@ -190,12 +242,18 @@ final class SimklStore {
     }
 
     private func authorize() async {
-        guard writable, !isAuthorizing, !isConnected else { return }
+        guard writable, !isAuthorizing, !isConnected || needsReconnect else { return }
         let current = revision
         isAuthorizing = true
         error = nil
         defer { isAuthorizing = false; deviceCode = nil }
         do {
+            if isConnected {
+                // Signing in again replaces the rejected sign-in.
+                try await client.disconnect()
+                isConnected = false
+                checkedAccount = false
+            }
             try await updateState().value
             let code = try await client.beginAuthorization()
             try Task.checkCancellation()
@@ -205,6 +263,8 @@ final class SimklStore {
             try Task.checkCancellation()
             guard revision == current else { return }
             isConnected = true
+            needsReconnect = false
+            lastVerified = Date()
         } catch is CancellationError {} catch { self.error = error.localizedDescription }
     }
 
@@ -220,6 +280,7 @@ final class SimklStore {
         do {
             try await client.disconnect()
             isConnected = false
+            needsReconnect = false
             checkedAccount = false
             nextSync = .distantPast
             try await updateState { $0 = SimklSyncState() }.value
@@ -230,7 +291,7 @@ final class SimklStore {
     func receive(
         _ event: TraktScrobbleEvent, media: MediaItem, videoID: String, history: WatchProgressController
     ) {
-        guard enabled, isConnected, scrobbling else { return }
+        guard enabled, isConnected, !needsReconnect, scrobbling else { return }
         if event.action == .stop, event.progress >= 80 {
             setWatched(true, media: media, videoID: media.type == "series" ? videoID : nil)
         }
@@ -264,7 +325,10 @@ final class SimklStore {
                 try await send()
                 guard revision == current else { return }
                 error = nil
-            } catch is CancellationError {} catch {
+            } catch is CancellationError {} catch SimklError.reconnect {
+                guard revision == current else { return }
+                markNeedsReconnect()
+            } catch {
                 guard revision == current else { return }
                 self.error = error.localizedDescription
             }

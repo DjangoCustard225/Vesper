@@ -24,5 +24,11 @@ if [[ "${VESPER_NATIVE_BUILD:-0}" == "1" ]]; then
     done
     export SWIFTPM_CUSTOM_BIN_DIR="$task_adapter"
 fi
+# Local builds recompile only the app files that changed and strip as they link. CI keeps
+# whole-module optimisation. VESPER_NATIVE_BUILD=1 is only for machines without SwiftBuild:
+# its native build system recompiles AetherEngine on every build, several minutes each time.
+if [[ -z "${CI:-}" ]]; then
+    export VESPER_INCREMENTAL_RELEASE="${VESPER_INCREMENTAL_RELEASE:-1}"
+fi
 xtool dev build -c release --triple arm64-apple-ios27.0 --ipa
 "$task_python" -B Scripts/OptimizeIPA.py xtool/Vesper.ipa

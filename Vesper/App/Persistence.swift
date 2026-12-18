@@ -104,6 +104,7 @@ extension SecureStorage.Key where Value == String {
 
     static var tmdbCredential: Self { Self(account: "tmdbCredential") }
     static var mdblistKey: Self { Self(account: "mdblistKey") }
+    static var fanartKey: Self { Self(account: "fanartKey") }
 
     static var heroCatalog: Self { Self(account: "heroCatalog") }
     static var retiredFanartCredentials: Self { Self(account: "fanartCredentials") }
@@ -130,6 +131,33 @@ enum StorageError: LocalizedError {
             "Couldn’t read saved settings securely. They have been preserved. Unlock your device and try again."
         case .unreadable: "Saved settings couldn’t be read. Their original data has been preserved."
         }
+    }
+}
+
+/// Keychain survives deleting the app, so a reinstalled Vesper would still find the Trakt and
+/// Simkl logins of its previous copy. A copy with no data of its own is a fresh install, and starts
+/// signed out of both. Updates keep their logins: they already have data or the marker.
+enum FreshInstall {
+    private static let supportDirectory = LibraryStorage.url.deletingLastPathComponent()
+    private static var marker: URL { supportDirectory.appendingPathComponent("install-marker") }
+
+    /// Runs once per launch before the stores read their logins; the marker makes later calls no-ops.
+    static func signOutOfTrackingIfNeeded() {
+        let manager = FileManager.default
+        if manager.fileExists(atPath: marker.path) { return }
+        let existing = ["library.json", "trakt-sync.json", "simkl-sync.json"].contains {
+            manager.fileExists(atPath: supportDirectory.appendingPathComponent($0).path)
+        }
+        let defaults = UserDefaults.standard
+        let configured = ["simklScrobbling", "traktScrobbling", "traktSyncHistory"].contains {
+            defaults.object(forKey: $0) != nil
+        }
+        if !existing && !configured {
+            try? SecureStorage.delete(.traktTokens)
+            try? SecureStorage.delete(.simklTokens)
+        }
+        try? manager.createDirectory(at: supportDirectory, withIntermediateDirectories: true)
+        manager.createFile(atPath: marker.path, contents: Data())
     }
 }
 

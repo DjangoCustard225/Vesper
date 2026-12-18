@@ -51,7 +51,8 @@ struct SourceResultCard: View {
                         .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 2)
                 }
                 if let posted = option.nzbRelease?.posted {
-                    Text(posted, style: .relative).font(.subheadline).foregroundStyle(.secondary)
+                    Text(posted, format: .relative(presentation: .named)).font(.subheadline)
+                        .foregroundStyle(.secondary)
                 }
                 HStack(spacing: 6) {
                     Text(transport).foregroundStyle(.white)
@@ -59,7 +60,8 @@ struct SourceResultCard: View {
                     Text(option.addonName).lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 1)
                 }.font(.subheadline).foregroundStyle(.secondary)
                 if isDownloadMode && isInDownloads {
-                    Text("In Downloads").font(.caption).foregroundStyle(.secondary)
+                    Label("In Downloads", systemImage: "arrow.down.circle.fill").font(.caption)
+                        .foregroundStyle(.secondary)
                 }
             }
             .modifier(SourceCardSurface())

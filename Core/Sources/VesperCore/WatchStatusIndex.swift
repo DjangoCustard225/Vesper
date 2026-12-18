@@ -1,11 +1,11 @@
 /// A derived, in-memory lookup for poster and episode badges. It never changes persisted history.
-struct WatchStatusIndex: Sendable {
-    private struct Entry: Sendable {
+struct WatchStatusIndex: Sendable, Equatable {
+    private struct Entry: Sendable, Equatable {
         let order: Int
         let watched: Bool
     }
 
-    private struct Title: Sendable {
+    private struct Title: Sendable, Equatable {
         var watched = false
         var hasEpisodeReset = false
         var movieEpisode: Entry?

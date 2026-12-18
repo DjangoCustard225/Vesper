@@ -63,7 +63,10 @@ struct AddonsView: View {
                 titleVisibility: .visible
             ) {
                 Button("Remove add-on", role: .destructive) {
-                    if let removing { store.remove(removing) }
+                    if let removing {
+                        Haptics.play(.light)
+                        store.remove(removing)
+                    }
                     removing = nil
                 }
             }
@@ -75,13 +78,20 @@ struct InstallAddonView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.openURL) private var openURL
     let initialURL: String
-    @State private var url = ""
+    @State private var url: String
     @State private var preview: InstalledAddon?
     @State private var loading = false
     @State private var saving = false
     @State private var error: String?
     @State private var loadTask: Task<Void, Never>?
     @State private var attempted = ""
+
+    init(initialURL: String) {
+        self.initialURL = initialURL
+        // Set before the first render, so filling the field doesn't count as an edit and reset the
+        // preview that loads for a link.
+        _url = State(initialValue: initialURL)
+    }
 
     var body: some View {
         NavigationStack {
@@ -147,8 +157,12 @@ struct InstallAddonView: View {
                             do {
                                 // Commit exactly the manifest that the user reviewed.
                                 try store.installReviewed(addon)
+                                Haptics.play(.success)
                                 dismiss()
-                            } catch { self.error = error.localizedDescription }
+                            } catch {
+                                Haptics.play(.error)
+                                self.error = error.localizedDescription
+                            }
                             saving = false
                         } label: {
                             Label(
@@ -167,7 +181,6 @@ struct InstallAddonView: View {
                         }
                     }
                 }
-                .onAppear { url = initialURL }
                 .onDisappear { loadTask?.cancel() }
                 .task { if !initialURL.isEmpty { await inspect() } }
         }

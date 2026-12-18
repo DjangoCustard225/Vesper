@@ -15,7 +15,12 @@ struct DownloadTransferRow: View {
                             url: store.downloads.localArtwork(record.media.poster, record: record)?
                                 .absoluteString ?? record.media.poster
                         )
-                        .frame(width: 40, height: 60).clipShape(RoundedRectangle(cornerRadius: 6))
+                        .frame(width: 40, height: 60)
+                        .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                        .overlay {
+                            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                .strokeBorder(.white.opacity(0.18), lineWidth: 0.5)
+                        }
                         .accessibilityHidden(true)
                     }
                     DownloadTransferSummary(
@@ -88,11 +93,13 @@ struct DownloadTransferProgress: View {
             }.font(compact ? .caption : .subheadline).foregroundStyle(.secondary)
             if record.phase != .completed {
                 if let fraction {
-                    ProgressView(value: fraction).tint(.primary).accessibilityLabel("Download progress")
+                    // The same bar as Continue Watching.
+                    CapsuleProgress(value: fraction, height: compact ? 4 : 6)
+                        .accessibilityElement().accessibilityLabel("Download progress")
                         .accessibilityValue("\(Int((fraction * 100).rounded(.down))) percent")
                 } else if record.phase == .preparing || record.phase == .downloading {
-                    ProgressView().frame(maxWidth: .infinity, alignment: .leading).accessibilityLabel(
-                        "Preparing download")
+                    ProgressView().controlSize(.small).frame(maxWidth: .infinity, alignment: .leading)
+                        .accessibilityLabel("Preparing download")
                 }
             }
             if let size {
@@ -140,6 +147,8 @@ struct DownloadTransferAction: View {
     @Environment(AppStore.self) private var store
     let record: DownloadRecord
     var prominent = false
+    /// An icon in a glass circle, for a download card.
+    var circular = false
     var play: (() -> Void)? = nil
     @State private var choosingFile = false
     @State private var enteringPassword = false
@@ -147,33 +156,54 @@ struct DownloadTransferAction: View {
     private var action: DownloadTransferPresentation.Action {
         DownloadTransferPresentation(record: record).action
     }
-    private var button: some View {
-        Button(action: perform) {
-            Label(record.phase == .pausing ? "Pausing…" : action.title, systemImage: action.symbol)
-                .frame(
-                    maxWidth: prominent ? .infinity : nil, minHeight: prominent ? 24 : Design.minimumHitTarget
-                )
-        }
-        .disabled(record.phase == .pausing || (action == .play && play == nil))
-        .accessibilityLabel(action.title + " download")
+    private var label: some View {
+        Label(record.phase == .pausing ? "Pausing…" : action.title, systemImage: action.symbol)
     }
     var body: some View {
         Group {
             if prominent {
-                button.buttonStyle(.glassProminent).buttonBorderShape(.capsule).controlSize(.large)
+                Button(action: perform) { label.frame(maxWidth: .infinity, minHeight: 24) }
+                    .buttonStyle(.glassProminent).buttonBorderShape(.capsule).controlSize(.large)
                     .foregroundStyle(.black)
+            } else if circular {
+                // A card's own action: play stands out in white, the rest are glass.
+                if action == .play {
+                    Button(action: perform) { label.labelStyle(.iconOnly).frame(width: 24, height: 24) }
+                        .buttonStyle(.glassProminent).buttonBorderShape(.circle).controlSize(.large)
+                        .foregroundStyle(.black)
+                } else {
+                    Button(action: perform) { label.labelStyle(.iconOnly).frame(width: 24, height: 24) }
+                        .buttonStyle(.glass).buttonBorderShape(.circle).controlSize(.large)
+                }
             } else {
-                button.labelStyle(.iconOnly).buttonStyle(.borderless).tint(.primary)
+                Button(action: perform) { label.frame(minHeight: Design.minimumHitTarget) }
+                    .labelStyle(.iconOnly).buttonStyle(.borderless).tint(.primary)
                     .frame(minWidth: Design.minimumHitTarget, minHeight: Design.minimumHitTarget)
             }
         }
+        .disabled(record.phase == .pausing || (action == .play && play == nil))
+        .accessibilityLabel(action.title + " download")
         .sheet(isPresented: $choosingFile) {
+            // Laid out like the source picker: the release's videos as cards.
             NavigationStack {
-                List(record.usenetFiles ?? [], id: \.self) { name in
-                    Button(name) {
-                        store.downloads.selectUsenetFile(record.id, name: name); choosingFile = false
+                SourceResultsScrollView {
+                    Text("This release has more than one video. Choose the one to download.")
+                        .font(.subheadline).foregroundStyle(.secondary).padding(.vertical, 6)
+                    ForEach(record.usenetFiles ?? [], id: \.self) { name in
+                        Button {
+                            store.downloads.selectUsenetFile(record.id, name: name); choosingFile = false
+                        } label: {
+                            Text(name).font(.headline.weight(.semibold)).foregroundStyle(.primary)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .modifier(SourceCardSurface())
+                        }
+                        .buttonStyle(.plain).accessibilityHint("Downloads this video")
                     }
-                }.navigationTitle("Choose Video").navigationBarTitleDisplayMode(.inline)
+                }
+                .navigationTitle("Choose Video").navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .topBarTrailing) { Button(role: .close) { choosingFile = false } }
+                }
             }.presentationDetents([.medium, .large]).presentationDragIndicator(.visible)
         }
         .alert("Archive Password", isPresented: $enteringPassword) {
@@ -186,11 +216,70 @@ struct DownloadTransferAction: View {
     }
     private func perform() {
         switch action {
-        case .pause: store.downloads.requestPause(record.id)
-        case .resume, .retry: store.downloads.requestResume(record.id)
+        case .pause:
+            Haptics.play(.light)
+            store.downloads.requestPause(record.id)
+        case .resume, .retry:
+            Haptics.play(.light)
+            store.downloads.requestResume(record.id)
         case .play: play?()
         case .chooseVideo: choosingFile = true
         case .enterPassword: enteringPassword = true
         }
+    }
+}
+
+/// A download's progress as a ring, with a pause or warning mark once it has stopped. The title
+/// page's download button and Library posters share it.
+struct DownloadRing: View {
+    @Environment(AppStore.self) private var store
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    let record: DownloadRecord
+    var diameter: CGFloat = 22
+    var lineWidth: CGFloat = 2.5
+
+    private var paused: Bool { record.phase == .paused || record.phase == .pausing }
+
+    var body: some View {
+        let progress = store.downloads.progress(for: record)
+        let fraction = DownloadTransferPresentation(record: record).fraction(
+            bytes: progress.bytes, total: progress.total, work: progress.work)
+        ZStack {
+            Circle().stroke(.primary.opacity(0.25), lineWidth: lineWidth)
+            if let fraction {
+                Circle().trim(from: 0, to: max(0.02, fraction))
+                    .stroke(.primary, style: StrokeStyle(lineWidth: lineWidth, lineCap: .round))
+                    .rotationEffect(.degrees(-90))
+                    .animation(reduceMotion ? nil : .linear(duration: 0.4), value: fraction)
+            }
+            if record.phase == .failed {
+                Image(systemName: "exclamationmark").font(.system(size: diameter * 0.41, weight: .bold))
+            } else if paused {
+                Image(systemName: "pause.fill").font(.system(size: diameter * 0.36, weight: .bold))
+            }
+        }
+        .frame(width: diameter, height: diameter)
+        .accessibilityValue(status(fraction))
+    }
+
+    private func status(_ fraction: Double?) -> String {
+        if record.phase == .failed { return "Download failed" }
+        if paused { return "Paused" }
+        return fraction.map { "Downloading, \(Int(($0 * 100).rounded(.down))) percent" } ?? "Downloading"
+    }
+}
+
+/// A Library poster's corner badge while its title downloads: the same circle as the downloaded and
+/// watched badges, holding the progress ring. Posters stay fully visible.
+struct DownloadProgressBadge: View {
+    let record: DownloadRecord
+
+    var body: some View {
+        DownloadRing(record: record, diameter: 17, lineWidth: 2)
+            .foregroundStyle(.white)
+            .frame(width: 28, height: 28)
+            .background(.ultraThinMaterial, in: Circle())
+            .environment(\.colorScheme, .dark)
+            .allowsHitTesting(false).accessibilityHidden(true)
     }
 }

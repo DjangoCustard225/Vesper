@@ -10,9 +10,9 @@ struct SimklSettingsView: View {
         @Bindable var simkl = store.simkl
         Form {
             Section("Account") {
-                LabeledContent("Status", value: simkl.isConnected ? "Connected" : "Not connected")
-                if !simkl.isConnected {
-                    Button("Connect SIMKL") { signingIn = true }
+                LabeledContent("Status", value: status)
+                if !simkl.isConnected || simkl.needsReconnect {
+                    Button(simkl.needsReconnect ? "Sign In Again" : "Connect SIMKL") { signingIn = true }
                 }
                 if let error = simkl.error {
                     Text(error).font(.footnote).foregroundStyle(.red)
@@ -28,17 +28,21 @@ struct SimklSettingsView: View {
                 }
                 Section("Sync") {
                     Button {
-                        Task { await store.syncSimkl() }
+                        Task {
+                            await store.syncSimkl()
+                            Haptics.play(simkl.error == nil ? .success : .error)
+                        }
                     } label: {
                         HStack {
                             Text(simkl.isSyncing ? "Syncing…" : "Sync now")
                             Spacer()
                             if simkl.isSyncing { ProgressView().accessibilityHidden(true) }
                         }
-                    }.disabled(simkl.isSyncing || !simkl.enabled || !simkl.syncWatched)
+                    }.disabled(
+                        simkl.isSyncing || simkl.needsReconnect || !simkl.enabled || !simkl.syncWatched)
                     LabeledContent("Last synced") {
                         if let date = simkl.state.lastSyncedAt {
-                            Text(date, style: .relative).foregroundStyle(.secondary)
+                            Text(date, format: .relative(presentation: .named)).foregroundStyle(.secondary)
                         } else {
                             Text(simkl.stateLoaded ? "Never" : "—").foregroundStyle(.secondary)
                         }
@@ -68,13 +72,21 @@ struct SimklSettingsView: View {
         }
         .appScrollEdges()
         .navigationTitle("SIMKL").navigationBarTitleDisplayMode(.inline)
-        .task { await simkl.loadState() }
+        .task {
+            await simkl.loadState()
+            await simkl.verify(force: true)
+        }
         .sheet(isPresented: $signingIn) { SimklSignInSheet() }
         .confirmationDialog("Disconnect SIMKL?", isPresented: $disconnecting, titleVisibility: .visible) {
             Button("Disconnect", role: .destructive) { Task { await simkl.disconnect() } }
         } message: {
             Text("Your local watch history will be kept.")
         }
+    }
+
+    private var status: String {
+        if store.simkl.needsReconnect { return "Sign in again" }
+        return store.simkl.isConnected ? "Connected" : "Not connected"
     }
 }
 

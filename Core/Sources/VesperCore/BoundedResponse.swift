@@ -3,6 +3,15 @@ import Foundation
 import FoundationNetworking
 #endif
 
+/// Reads a response body as it arrives, in chunks, and fails as soon as it would pass `limit` bytes.
+public enum BoundedDownload {
+    public static func data(for request: URLRequest, session: URLSession, limit: Int) async throws -> (
+        Data, HTTPURLResponse
+    ) {
+        try await BoundedResponse.data(for: request, session: session, limit: limit)
+    }
+}
+
 /// Collects response chunks up to a fixed limit, canceling before an oversized body is buffered.
 // URLSession delegates and task cancellation share state exclusively through the lock.
 final class BoundedResponse: NSObject, URLSessionDataDelegate, @unchecked Sendable {

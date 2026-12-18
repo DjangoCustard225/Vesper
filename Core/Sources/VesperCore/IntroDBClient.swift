@@ -4,22 +4,32 @@ import FoundationNetworking
 #endif
 
 public actor IntroDBClient {
-    private struct CachedIntro: Codable, Sendable { let segment: IntroSegment? }
+    private struct CachedIntro: Codable, Sendable { let segments: PlaybackSegments }
     private struct Response: Decodable {
-        struct Segment: Decodable { let startMs: Double; let endMs: Double }
+        struct Segment: Decodable {
+            let startMs: Double
+            let endMs: Double
+            let confidence: Double?
+            let submissionCount: Int?
+        }
         let imdbId: String
-        let season: Int
-        let episode: Int
+        let season: Int?
+        let episode: Int?
         let isMovie: Bool?
         let noIntro: Bool?
+        let noRecap: Bool?
+        let noOutro: Bool?
         let intro: Segment?
+        let recap: Segment?
+        let outro: Segment?
+        let postCredits: Segment?
     }
     enum Failure: Error { case invalidResponse, http(Int) }
     private let session: URLSession
     private let ownsSession: Bool
     private let transport: HTTPTransport
     private let disk: ResponseCache?
-    private var positives = ExpiringCache<IntroSegment>(lifetime: 24 * 3600, capacity: 128)
+    private var positives = ExpiringCache<PlaybackSegments>(lifetime: 24 * 3600, capacity: 128)
     private var negatives = ExpiringCache<Bool>(lifetime: 3600, capacity: 128)
     private var requests = SharedRequestPool<CachedIntro>()
     private var generation = UUID()
@@ -45,19 +55,20 @@ public actor IntroDBClient {
 
     deinit { if ownsSession { session.invalidateAndCancel() } }
 
-    public func segment(for episode: IntroEpisode, now: Date = Date()) async throws -> IntroSegment? {
+    /// The episode's or movie's timings. Empty when IntroDB has nothing usable for it.
+    public func segments(for episode: IntroEpisode, now: Date = Date()) async throws -> PlaybackSegments {
         try Task.checkCancellation()
-        if let segment = positives.value(for: episode.key, now: now) { return segment }
-        if negatives.value(for: episode.key, now: now) != nil { return nil }
+        if let segments = positives.value(for: episode.key, now: now) { return segments }
+        if negatives.value(for: episode.key, now: now) != nil { return PlaybackSegments() }
         let token = generation, requests = requests
         let diskToken = await disk?.token()
         if let cached = await disk?.value(CachedIntro.self, key: episode.key, ttl: 24 * 3600, now: now),
-            cached.isFresh, cached.value.segment != nil || now.timeIntervalSince(cached.savedAt) < 3600
+            cached.isFresh, !cached.value.segments.isEmpty || now.timeIntervalSince(cached.savedAt) < 3600
         {
             try Task.checkCancellation()
             guard token == generation else { throw CancellationError() }
             remember(cached.value, key: episode.key, now: cached.savedAt)
-            return cached.value.segment
+            return cached.value.segments
         }
         try Task.checkCancellation()
         guard token == generation else { throw CancellationError() }
@@ -68,7 +79,7 @@ public actor IntroDBClient {
         await disk?.save(value, key: episode.key, token: diskToken, now: now)
         try Task.checkCancellation()
         guard token == generation else { throw CancellationError() }
-        return value.segment
+        return value.segments
     }
 
     public func clearCache() async throws {
@@ -82,8 +93,8 @@ public actor IntroDBClient {
     }
 
     private func remember(_ value: CachedIntro, key: String, now: Date) {
-        if let segment = value.segment {
-            positives.insert(segment, for: key, now: now)
+        if !value.segments.isEmpty {
+            positives.insert(value.segments, for: key, now: now)
         } else {
             negatives.insert(true, for: key, now: now)
         }
@@ -91,24 +102,47 @@ public actor IntroDBClient {
 
     private func fetch(_ episode: IntroEpisode) async throws -> CachedIntro {
         var components = URLComponents(string: "https://api.introdb.app/segments")!
-        components.queryItems = [
-            .init(name: "imdb_id", value: episode.imdbID),
-            .init(name: "season", value: String(episode.season)),
-            .init(name: "episode", value: String(episode.episode)),
-        ]
+        components.queryItems =
+            episode.isMovie
+            ? [.init(name: "imdb_id", value: episode.imdbID), .init(name: "is_movie", value: "true")]
+            : [
+                .init(name: "imdb_id", value: episode.imdbID),
+                .init(name: "season", value: String(episode.season)),
+                .init(name: "episode", value: String(episode.episode)),
+            ]
         let (data, response) = try await transport.data(
             for: URLRequest(url: components.url!), operation: .introSegments, byteLimit: 64 * 1024)
-        if response.statusCode == 404 { return CachedIntro(segment: nil) }
+        if response.statusCode == 404 { return CachedIntro(segments: PlaybackSegments()) }
         guard response.statusCode == 200 else { throw Failure.http(response.statusCode) }
         let decoder = JSONDecoder()
         decoder.keyDecodingStrategy = .convertFromSnakeCase
         let decoded = try decoder.decode(Response.self, from: data)
-        guard decoded.imdbId == episode.imdbID, decoded.season == episode.season,
-            decoded.episode == episode.episode, decoded.isMovie != true
+        guard decoded.imdbId == episode.imdbID else { throw Failure.invalidResponse }
+        if episode.isMovie {
+            guard decoded.isMovie == true else { throw Failure.invalidResponse }
+        } else {
+            guard decoded.season == episode.season, decoded.episode == episode.episode,
+                decoded.isMovie != true
+            else { throw Failure.invalidResponse }
+        }
+        return CachedIntro(
+            segments: PlaybackSegments(
+                intro: try Self.segment(decoded.intro, absent: decoded.noIntro == true || episode.isMovie),
+                recap: try Self.segment(decoded.recap, absent: decoded.noRecap == true || episode.isMovie),
+                credits: try Self.segment(decoded.outro, absent: decoded.noOutro == true),
+                postCredits: try Self.segment(decoded.postCredits, absent: !episode.isMovie)))
+    }
+
+    /// A segment the community has timed reliably. One submission with low agreement is left out,
+    /// so a single bad timing can't send the player to the wrong place. A timed but malformed
+    /// segment fails the whole response.
+    private static func segment(_ value: Response.Segment?, absent: Bool) throws -> IntroSegment? {
+        guard !absent, let value else { return nil }
+        guard let segment = IntroSegment(startMilliseconds: value.startMs, endMilliseconds: value.endMs)
         else { throw Failure.invalidResponse }
-        guard decoded.noIntro != true, let intro = decoded.intro else { return CachedIntro(segment: nil) }
-        guard let segment = IntroSegment(startMilliseconds: intro.startMs, endMilliseconds: intro.endMs)
-        else { throw Failure.invalidResponse }
-        return CachedIntro(segment: segment)
+        if let confidence = value.confidence, confidence < 0.5, (value.submissionCount ?? 1) <= 1 {
+            return nil
+        }
+        return segment
     }
 }

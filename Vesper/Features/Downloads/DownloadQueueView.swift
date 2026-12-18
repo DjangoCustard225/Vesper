@@ -48,11 +48,15 @@ struct DownloadQueueView: View {
             if !records.isEmpty {
                 ToolbarItem(placement: .topBarTrailing) { EditButton() }
                 ToolbarItemGroup(placement: .bottomBar) {
-                    Button("Pause All", systemImage: "pause") { store.downloads.pauseAll() }
-                        .disabled(!canPause)
+                    Button("Pause All", systemImage: "pause") {
+                        Haptics.play(.light)
+                        store.downloads.pauseAll()
+                    }.disabled(!canPause)
                     Spacer()
-                    Button("Resume All", systemImage: "play") { store.downloads.resumeAll() }
-                        .disabled(!canResume)
+                    Button("Resume All", systemImage: "play") {
+                        Haptics.play(.light)
+                        store.downloads.resumeAll()
+                    }.disabled(!canResume)
                 }
             }
         }
@@ -63,7 +67,10 @@ struct DownloadQueueView: View {
             "Cancel this download?", isPresented: $confirmingCancellation, titleVisibility: .visible
         ) {
             Button("Cancel Download", role: .destructive) {
-                if let record = cancellationTarget { store.downloads.requestRemove([record.id]) }
+                if let record = cancellationTarget {
+                    Haptics.play(.light)
+                    store.downloads.requestRemove([record.id])
+                }
             }
         }
         .onChange(of: confirmingCancellation) { _, visible in

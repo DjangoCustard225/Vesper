@@ -14,11 +14,17 @@ struct SubDLLanguagePicker: View {
         _selection = selection
     }
 
+    /// Listed by name, as the reader sees them, not by code.
+    private var options: [(code: String, name: String)] {
+        Set(Self.languages + [selection]).map { code in
+            (code, Locale.current.localizedString(forLanguageCode: code) ?? code)
+        }
+        .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+    }
+
     var body: some View {
         Picker(title, selection: $selection) {
-            ForEach(Array(Set(Self.languages + [selection])).sorted(), id: \.self) { code in
-                Text(Locale.current.localizedString(forLanguageCode: code) ?? code).tag(code)
-            }
+            ForEach(options, id: \.code) { Text($0.name).tag($0.code) }
         }
     }
 }

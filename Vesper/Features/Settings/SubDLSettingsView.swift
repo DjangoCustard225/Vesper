@@ -7,11 +7,7 @@ struct SubDLSettingsView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(AppStore.self) private var store
     @State private var key = ""
-    @State private var saved = false
-    @State private var error: String?
-    @State private var verifying = false
-    @State private var saveTask: Task<Void, Never>?
-    @State private var verificationID = UUID()
+    @State private var verifier = CredentialVerifier()
     @State private var loaded = false
 
     var body: some View {
@@ -24,31 +20,28 @@ struct SubDLSettingsView: View {
             } footer: {
                 Text("SubDL supplies subtitles you can search for from the player.")
             }
-            .disabled(verifying)
+            .disabled(verifier.verifying)
             Section {
                 SubDLLanguagePicker("Subtitle language", selection: $language)
             }
-            if let error {
-                Section { Text(error).font(.footnote).foregroundStyle(.red) }
-            }
-            if saved {
+            CredentialErrorSection(error: verifier.error)
+            if store.subdlConfigured {
                 Section {
                     Button("Remove API Key", role: .destructive) {
-                        cancelVerification()
+                        verifier.cancel()
                         do {
-                            try SecureStorage.delete(.subdlAPIKey)
-                            store.subdlConfigured = false
+                            try store.removeSubDLKey()
                             dismiss()
-                        } catch { self.error = error.localizedDescription }
+                        } catch { verifier.error = error.localizedDescription }
                     }
-                    .disabled(verifying)
+                    .disabled(verifier.verifying)
                 }
             }
         }
         .appScrollEdges().navigationTitle("SubDL").navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .confirmationAction) {
-                SaveVerifyButton(busy: verifying, disabled: !canSave, action: commit)
+                SaveVerifyButton(busy: verifier.verifying, disabled: !canSave, action: commit)
             }
         }
         .task {
@@ -56,52 +49,21 @@ struct SubDLSettingsView: View {
             guard !loaded else { return }
             do {
                 key = try SecureStorage.load(.subdlAPIKey) ?? ""
-                saved = !key.isEmpty
                 loaded = true
             } catch {
-                self.error = error.localizedDescription
+                verifier.error = error.localizedDescription
             }
         }
-        .onChange(of: key) { _, _ in
-            cancelVerification()
-            error = nil
-        }
-        .onDisappear { cancelVerification() }
+        .onChange(of: key) { _, _ in verifier.reset() }
+        .onDisappear { verifier.cancel() }
     }
 
     private var canSave: Bool { loaded && !key.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
 
     /// Saves and verifies; run by the checkmark here and in the key sheet.
     private func commit() {
-        guard canSave, !verifying else { return }
-        saveTask?.cancel()
-        saveTask = Task { await save() }
-    }
-
-    private func cancelVerification() {
-        verificationID = UUID()
-        saveTask?.cancel(); saveTask = nil
-        verifying = false
-    }
-
-    private func save() async {
-        let input = key.trimmingCharacters(in: .whitespacesAndNewlines), id = UUID()
-        verificationID = id
-        verifying = true
-        defer {
-            if verificationID == id { verifying = false; saveTask = nil }
-        }
-        error = nil
-        do {
-            try await SubDLClient(key: input).validate()
-            guard !Task.isCancelled, verificationID == id else { return }
-            try SecureStorage.save(input, for: .subdlAPIKey)
-            store.subdlConfigured = true
-            dismiss()
-        } catch is CancellationError { return } catch {
-            if !Task.isCancelled, verificationID == id {
-                self.error = error.localizedDescription
-            }
-        }
+        guard canSave else { return }
+        let input = key
+        verifier.run({ try await store.saveSubDLKey(input) }, done: { dismiss() })
     }
 }

@@ -1,6 +1,6 @@
 import Foundation
 
-public struct WatchRecord: Codable, Identifiable, Sendable {
+public struct WatchRecord: Codable, Identifiable, Sendable, Equatable {
     public let media: MediaItem
     public let videoID: String?
     public let subtitle: String?
@@ -38,13 +38,18 @@ public struct WatchRecord: Codable, Identifiable, Sendable {
         return videoID.map { MediaIdentity.videoID($0, for: item) } ?? item.playbackID
     }
 
-    fileprivate func matches(videoID: String, media: MediaItem) -> Bool {
-        guard self.media.isSameTitle(as: media), self.videoID != nil else { return false }
+    /// `media.isSameTitle(as:)` with the title's aliases worked out once by the caller, so a pass over
+    /// the whole history builds one alias set per record instead of two.
+    fileprivate func isTitle(_ media: MediaItem, aliases: Set<String>) -> Bool {
+        self.media.type == media.type && !MediaIdentity.aliases(self.media).isDisjoint(with: aliases)
+    }
+
+    /// Whether this record is the progress for `videoID`, once it's known to be `media`.
+    fileprivate func matchesVideo(_ videoID: String, of media: MediaItem) -> Bool {
+        guard self.videoID != nil else { return false }
         if media.type == "movie" { return true }
-        let candidate = WatchRecord(
-            media: media, videoID: videoID, subtitle: nil,
-            elapsed: 0, duration: 0, watched: false, updatedAt: .distantPast)
-        if let episodeKey, let other = candidate.episodeKey { return episodeKey == other }
+        // A record's episode key implies a series, so the other side is read the same way.
+        if let episodeKey, let other = Self.episodeKey(for: videoID) { return episodeKey == other }
         return self.videoID == videoID
     }
 }
@@ -82,37 +87,50 @@ public struct WatchProgress: Codable, Sendable {
     }
 
     public mutating func removeFromContinueWatching(for media: MediaItem) {
+        let aliases = MediaIdentity.aliases(media)
         for index in records.indices
-        where records[index].media.isSameTitle(as: media) && !records[index].watched {
+        where !records[index].watched && records[index].isTitle(media, aliases: aliases) {
             records[index].hiddenFromContinueWatching = true
         }
     }
 
     public func isWatched(_ media: MediaItem, episode: Episode? = nil) -> Bool {
-        if let episode,
-            let record = records.first(where: {
-                $0.matches(videoID: episode.id, media: media)
-                    || $0.matches(videoID: episode.watchHistoryID(for: media), media: media)
-            })
-        {
-            return record.watched
-        }
-        let wholeTitleWatched = records.contains {
-            $0.media.isSameTitle(as: media) && $0.watched && (media.type == "movie" || $0.videoID == nil)
-        }
-        if episode != nil { return wholeTitleWatched }
-        return wholeTitleWatched
-            && !records.contains {
-                $0.media.isSameTitle(as: media) && $0.isManualUnwatched
+        Self.isWatched(media, episode: episode, in: records(of: media))
+    }
+
+    /// The title's records in history order. Each record's identity is compared once.
+    private func records(of media: MediaItem) -> [WatchRecord] {
+        let aliases = MediaIdentity.aliases(media)
+        return records.filter { $0.isTitle(media, aliases: aliases) }
+    }
+
+    /// `isWatched(_:episode:)` over records already narrowed to the title.
+    private static func isWatched(_ media: MediaItem, episode: Episode?, in own: [WatchRecord]) -> Bool {
+        if let episode {
+            let ids = [episode.id, episode.watchHistoryID(for: media)]
+            if let record = own.first(where: { record in
+                ids.contains { record.matchesVideo($0, of: media) }
+            }) {
+                return record.watched
             }
+        }
+        let wholeTitleWatched = own.contains { $0.watched && (media.type == "movie" || $0.videoID == nil) }
+        if episode != nil { return wholeTitleWatched }
+        return wholeTitleWatched && !own.contains(where: \.isManualUnwatched)
     }
 
     public func resumePosition(for media: MediaItem, videoID: String) -> Double {
-        guard !isWatched(media),
-            let record = records.first(where: { $0.matches(videoID: videoID, media: media) }),
-            !record.watched
-        else { return 0 }
-        return record.elapsed
+        resumeRecord(for: media, videoID: videoID)?.elapsed ?? 0
+    }
+
+    /// The unfinished record playback would resume from, with its position and length.
+    public func resumeRecord(for media: MediaItem, videoID: String) -> WatchRecord? {
+        let own = records(of: media)
+        guard !Self.isWatched(media, episode: nil, in: own),
+            let record = own.first(where: { $0.matchesVideo(videoID, of: media) }),
+            !record.watched, record.elapsed > 0
+        else { return nil }
+        return record
     }
 
     public mutating func setWatched(
@@ -122,8 +140,10 @@ public struct WatchProgress: Codable, Sendable {
         if let episode {
             guard media.type == "series", !episode.id.isEmpty else { return }
             let videoID = episode.watchHistoryID(for: media)
+            let aliases = MediaIdentity.aliases(media)
             records.removeAll {
-                $0.matches(videoID: episode.id, media: media) || $0.matches(videoID: videoID, media: media)
+                $0.isTitle(media, aliases: aliases)
+                    && ($0.matchesVideo(episode.id, of: media) || $0.matchesVideo(videoID, of: media))
             }
             records.insert(
                 WatchRecord(
@@ -132,7 +152,8 @@ public struct WatchProgress: Codable, Sendable {
             trim()
             return
         }
-        records.removeAll { $0.media.isSameTitle(as: media) }
+        let aliases = MediaIdentity.aliases(media)
+        records.removeAll { $0.isTitle(media, aliases: aliases) }
         if watched {
             records.insert(
                 WatchRecord(
@@ -152,9 +173,10 @@ public struct WatchProgress: Codable, Sendable {
         else { return false }
         let elapsed = min(elapsed, duration)
         let watched = ended || elapsed / duration >= 0.95
+        // Runs on every playback checkpoint, so the title's identity is worked out once.
+        let aliases = MediaIdentity.aliases(media)
         records.removeAll {
-            $0.media.isSameTitle(as: media)
-                && ($0.videoID == nil || $0.matches(videoID: videoID, media: media))
+            $0.isTitle(media, aliases: aliases) && ($0.videoID == nil || $0.matchesVideo(videoID, of: media))
         }
         records.insert(
             WatchRecord(

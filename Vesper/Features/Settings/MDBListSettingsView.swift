@@ -5,10 +5,7 @@ struct MDBListSettingsView: View {
     @Environment(AppStore.self) private var store
     @Environment(\.dismiss) private var dismiss
     @State private var key = ""
-    @State private var error: String?
-    @State private var verifying = false
-    @State private var saveTask: Task<Void, Never>?
-    @State private var verificationID = UUID()
+    @State private var verifier = CredentialVerifier()
     @State private var loaded = false
 
     var body: some View {
@@ -23,27 +20,25 @@ struct MDBListSettingsView: View {
                     "MDBList supplies the IMDb, Rotten Tomatoes and Letterboxd scores shown under a title's description."
                 )
             }
-            .disabled(verifying)
-            if let error {
-                Section { Text(error).font(.footnote).foregroundStyle(.red) }
-            }
+            .disabled(verifier.verifying)
+            CredentialErrorSection(error: verifier.error)
             if store.mdblistKey != nil {
                 Section {
                     Button("Remove API Key", role: .destructive) {
-                        cancelVerification()
+                        verifier.cancel()
                         do {
                             try store.removeMDBListKey()
                             dismiss()
-                        } catch { self.error = error.localizedDescription }
+                        } catch { verifier.error = error.localizedDescription }
                     }
-                    .disabled(verifying)
+                    .disabled(verifier.verifying)
                 }
             }
         }
         .appScrollEdges().navigationTitle("MDBList").navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .confirmationAction) {
-                SaveVerifyButton(busy: verifying, disabled: !canSave, action: commit)
+                SaveVerifyButton(busy: verifier.verifying, disabled: !canSave, action: commit)
             }
         }
         .onAppear {
@@ -52,44 +47,16 @@ struct MDBListSettingsView: View {
             loaded = true
             key = store.mdblistKey ?? ""
         }
-        .onChange(of: key) { _, _ in
-            cancelVerification()
-            error = nil
-        }
-        .onDisappear { cancelVerification() }
+        .onChange(of: key) { _, _ in verifier.reset() }
+        .onDisappear { verifier.cancel() }
     }
 
     private var canSave: Bool { !key.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
 
     /// Saves and verifies; run by the checkmark here and in the key sheet.
     private func commit() {
-        guard canSave, !verifying else { return }
-        saveTask?.cancel()
-        saveTask = Task { await save() }
-    }
-
-    private func cancelVerification() {
-        verificationID = UUID()
-        saveTask?.cancel(); saveTask = nil
-        verifying = false
-    }
-
-    private func save() async {
-        let input = key, id = UUID()
-        verificationID = id
-        verifying = true
-        defer {
-            if verificationID == id { verifying = false; saveTask = nil }
-        }
-        error = nil
-        do {
-            try await store.saveMDBListKey(input)
-            guard !Task.isCancelled, verificationID == id, input == key else { return }
-            dismiss()
-        } catch is CancellationError { return } catch {
-            if !Task.isCancelled, verificationID == id, input == key {
-                self.error = error.localizedDescription
-            }
-        }
+        guard canSave else { return }
+        let input = key
+        verifier.run({ try await store.saveMDBListKey(input) }, done: { dismiss() })
     }
 }

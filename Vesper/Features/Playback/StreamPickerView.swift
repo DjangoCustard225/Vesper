@@ -52,11 +52,7 @@ struct StreamPickerView: View {
     }
     @State private var error: String?
     @State private var query = ""
-    @State private var fullName: SourceName?
-    private struct SourceName: Identifiable {
-        let id = UUID()
-        let value: String
-    }
+    @State private var fullName: FullName?
     @State private var launchTask: Task<Void, Never>?
     @State private var launchRevision = UUID()
     @State private var launching = false
@@ -89,6 +85,10 @@ struct StreamPickerView: View {
     }
 
     var body: some View {
+        picker.allowsLandscape()
+    }
+
+    private var picker: some View {
         NavigationStack {
             sources.accessibilityHidden(launchingUsenet || usenet.preparing).navigationTitle(
                 intent == .download ? "Choose a download" : "Choose a stream"
@@ -150,13 +150,7 @@ struct StreamPickerView: View {
             usenet, showsErrorAlert: false, presentationReady: !preparationPresented,
             onDismiss: finishPlayback
         )
-        .sheet(item: $fullName) { name in
-            ScrollView {
-                Text(name.value).font(.body).textSelection(.enabled)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .fixedSize(horizontal: false, vertical: true).padding(24)
-            }.appScrollEdges().presentationDetents([.medium]).presentationDragIndicator(.visible)
-        }
+        .fullNameSheet($fullName)
     }
 
     private var sources: some View {
@@ -244,7 +238,7 @@ struct StreamPickerView: View {
                     .disabled(launching)
                     .contextMenu {
                         Button("Show Full Name", systemImage: "text.alignleft") {
-                            fullName = SourceName(value: option.displayName)
+                            fullName = FullName(value: option.displayName)
                         }
                         if downloadable(option) {
                             Button("Download", systemImage: "arrow.down.circle") { download(option) }
@@ -324,8 +318,10 @@ struct StreamPickerView: View {
             do {
                 try await store.downloads.enqueue(media: media, video: video, option: option)
                 store.addToLibrary(media)
+                Haptics.play(.success)
                 dismiss()
             } catch {
+                Haptics.play(.error)
                 self.error = error.localizedDescription
             }
         }
@@ -370,6 +366,7 @@ struct StreamPickerView: View {
 
     private func play(_ option: StreamOption, player: VideoPlayer? = nil) {
         guard !launching else { return }
+        Haptics.play(.light)
         launching = true
         let revision = UUID()
         launchRevision = revision
@@ -469,8 +466,8 @@ struct StreamPickerView: View {
                     for: media, video: video, knownEpisodes: episodes, details: details)
             },
             onNextEpisode: { episode in pendingHandoff = .episode(episode) },
-            loadIntroSegment: { [store, media, video, episodes] in
-                try await store.introSegment(for: media, video: video, knownEpisodes: episodes)
+            loadSegments: { [store, media, video, episodes] in
+                try await store.playbackSegments(for: media, video: video, knownEpisodes: episodes)
             }, introSkippingEnabled: { [store] in store.showSkipIntro })
     }
     private func finishPlayback() {

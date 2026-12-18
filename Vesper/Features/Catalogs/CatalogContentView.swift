@@ -39,7 +39,9 @@ struct CatalogContentView: View {
     var body: some View {
         VStack(spacing: spacing) {
             MediaGrid(items: model.items, onNearEnd: requestNextPage)
-            if model.loading {
+            if model.loading && model.items.isEmpty {
+                SkeletonGrid()
+            } else if model.loading {
                 Group {
                     if let loadingTitle { ProgressView(loadingTitle) } else { ProgressView() }
                 }.padding(progressPadding)

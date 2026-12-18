@@ -1,4 +1,8 @@
-"""Small, fail-closed rate-transition patches for checksum-pinned AetherEngine 7.36.0."""
+"""Small, fail-closed rate-transition patch for checksum-pinned AetherEngine 7.83.1.
+
+The software path's clock patch (AudioOutput.setRate) was retired with 7.75.0: upstream now skips a
+repeated rate and reads and sets the synchronizer time together under its lock, after which it logs.
+"""
 from pathlib import Path
 
 
@@ -19,22 +23,6 @@ PATCHES = [
             avPlayer.rate = value
         }
 """,
-    ),
-    (
-        "Sources/AetherEngine/Audio/AudioOutput.swift",
-        '''    func setRate(_ rate: Float) {
-        let at = synchronizer.currentTime()
-        EngineLog.emit("[AudioOutput] setRate \\(rate) at t=\\(String(format: "%.3f", timeline.sourceSeconds(forRenderer: at.seconds)))", category: .swPlayback)
-        synchronizer.setRate(rate, time: at)
-    }''',
-        '''    func setRate(_ rate: Float) {
-        guard synchronizer.rate != rate else { return }
-        // Finlay: changing speed must not reset the shared audio/video clock to a stale
-        // snapshot. Invalid time preserves its advancing position, including during logging.
-        synchronizer.setRate(rate, time: .invalid)
-        let at = synchronizer.currentTime()
-        EngineLog.emit("[AudioOutput] setRate \\(rate) at t=\\(String(format: "%.3f", timeline.sourceSeconds(forRenderer: at.seconds)))", category: .swPlayback)
-    }''',
     ),
 ]
 

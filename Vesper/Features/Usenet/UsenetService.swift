@@ -62,6 +62,18 @@ import VesperCore
         let validated = try value.validated()
         try SecureStorage.save(validated, for: .usenetProvider); provider = validated; storageError = nil
     }
+    /// Picks up providers sync saved from another device.
+    func reload() {
+        do {
+            let primary = try SecureStorage.load(.usenetProvider)
+            let backups = try SecureStorage.load(.usenetBackupProviders) ?? []
+            provider = primary
+            backupProviders = backups
+            storageError = nil
+        } catch {
+            // Unreadable while locked: keep the providers already loaded.
+        }
+    }
     func saveBackupProviders(_ providers: [UsenetProvider]) throws {
         let values = try providers.map { try $0.validated() }
         try SecureStorage.save(values, for: .usenetBackupProviders)
@@ -185,19 +197,17 @@ import VesperCore
         let config = URLSessionConfiguration.ephemeral; config.urlCache = nil
         let session = URLSession(configuration: config)
         defer { session.invalidateAndCancel() }
-        var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 45)
-        request.httpMethod = "GET"
-        let (bytes, response) = try await session.bytes(for: request)
-        defer { bytes.task.cancel() }
-        guard let response = response as? HTTPURLResponse, response.statusCode == 200,
-            response.expectedContentLength <= 16 * 1024 * 1024
-        else { throw UsenetError.invalidNZB }
-        var result = Data()
-        for try await byte in bytes {
-            guard result.count < 16 * 1024 * 1024 else { throw UsenetError.invalidNZB }
-            result.append(byte)
+        let request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 45)
+        // Read as chunks arrive. Iterating a byte at a time held up large season packs before playback.
+        let data: Data, response: HTTPURLResponse
+        do {
+            (data, response) = try await BoundedDownload.data(
+                for: request, session: session, limit: 16 * 1024 * 1024)
+        } catch let error as URLError where error.code == .dataLengthExceedsMaximum {
+            throw UsenetError.invalidNZB
         }
-        return NZBDownload(data: result, password: response.value(forHTTPHeaderField: "x-dnzb-password"))
+        guard response.statusCode == 200 else { throw UsenetError.invalidNZB }
+        return NZBDownload(data: data, password: response.value(forHTTPHeaderField: "x-dnzb-password"))
     }
     nonisolated static func importFile(_ url: URL) throws -> Data {
         let access = url.startAccessingSecurityScopedResource();

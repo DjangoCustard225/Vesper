@@ -79,3 +79,22 @@ struct SourceCardSurface: ViewModifier {
             .contentShape(RoundedRectangle(cornerRadius: 22))
     }
 }
+
+/// A result's full name, for names too long for their card.
+struct FullName: Identifiable {
+    let id = UUID()
+    let value: String
+}
+
+extension View {
+    /// Shows a result's full, selectable name in a short sheet.
+    func fullNameSheet(_ name: Binding<FullName?>) -> some View {
+        sheet(item: name) { name in
+            ScrollView {
+                Text(name.value).font(.body).textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .fixedSize(horizontal: false, vertical: true).padding(24)
+            }.appScrollEdges().presentationDetents([.medium]).presentationDragIndicator(.visible)
+        }
+    }
+}

@@ -3,9 +3,20 @@ import VesperCore
 
 struct SettingsView: View {
     @Environment(AppStore.self) private var store
+    /// Shows "Settings" as a large heading in the list itself, for the iPad's side-by-side layout,
+    /// whose list column only takes a small title in its bar.
+    var headingInList = false
 
     var body: some View {
         Form {
+            if headingInList {
+                Section {
+                } header: {
+                    Text("Settings").font(.largeTitle.bold()).foregroundStyle(.white)
+                        .textCase(nil).accessibilityAddTraits(.isHeader)
+                        .padding(.leading, -16).padding(.bottom, 4)
+                }
+            }
             Section("Preferences") {
                 NavigationLink {
                     HomeSettingsView()
@@ -50,7 +61,7 @@ struct SettingsView: View {
                 } label: {
                     SettingsConnectionLabel(
                         title: "Add-ons", systemImage: "puzzlepiece.extension",
-                        status: "\(store.addons.filter(\.isEnabled).count) enabled")
+                        status: "\(store.enabledAddons.count) enabled")
                 }
                 NavigationLink {
                     TMDBSettingsView()
@@ -73,16 +84,16 @@ struct SettingsView: View {
                         title: "MDBList", systemImage: "star.leadinghalf.filled",
                         status: store.mdblistKey == nil ? "Not connected" : "Connected")
                 }
+                NavigationLink {
+                    FanartSettingsView()
+                } label: {
+                    SettingsConnectionLabel(
+                        title: "fanart.tv", systemImage: "photo.on.rectangle",
+                        status: store.fanartKey == nil ? "Not connected" : "Connected")
+                }
 
             }
             Section {
-                NavigationLink {
-                    SyncSettingsView()
-                } label: {
-                    SettingsConnectionLabel(
-                        title: "Sync", systemImage: "arrow.triangle.2.circlepath.icloud",
-                        status: store.folderSync.isEnabled ? "On" : "Off")
-                }
                 NavigationLink {
                     DataSettingsView()
                 } label: {
@@ -94,13 +105,13 @@ struct SettingsView: View {
                     Label("About", systemImage: "info.circle")
                 }
             }
-        }.appScrollEdges().navigationTitle("Settings").toolbar(.visible, for: .navigationBar)
-        // The SubDL key lives only in the keychain; re-read it whenever Settings returns.
+        }.appScrollEdges().navigationTitle("Settings")
+            .toolbar(headingInList ? .hidden : .visible, for: .navigationBar)
     }
 
 }
 
-private struct SettingsConnectionLabel: View {
+struct SettingsConnectionLabel: View {
     let title: String
     let systemImage: String
     let status: String
@@ -109,12 +120,17 @@ private struct SettingsConnectionLabel: View {
         LabeledContent {
             Text(status).foregroundStyle(.secondary)
         } label: {
-            Label(title, systemImage: systemImage)
+            // White like the plain rows' icons, including in the iPad list, whose tint is grey.
+            Label {
+                Text(title)
+            } icon: {
+                Image(systemName: systemImage).foregroundStyle(.white)
+            }
         }
     }
 }
 
-private struct TrackingSettingsView: View {
+struct TrackingSettingsView: View {
     @Environment(AppStore.self) private var store
 
     var body: some View {
@@ -153,7 +169,7 @@ private struct TrackingSettingsView: View {
 
     private var traktStatus: String {
         if store.trakt.isAuthorizing { return "Connecting…" }
-        if store.trakt.needsReconnect { return "Reconnect required" }
+        if store.trakt.needsReconnect { return "Sign in again" }
         guard store.trakt.isConnected else { return "Not connected" }
         if store.trakt.isSyncing { return "Syncing…" }
         return store.activeTrackingService == .trakt ? "Active" : "Connected"
@@ -161,6 +177,7 @@ private struct TrackingSettingsView: View {
 
     private var simklStatus: String {
         if store.simkl.isAuthorizing { return "Connecting…" }
+        if store.simkl.needsReconnect { return "Sign in again" }
         guard store.simkl.isConnected else { return "Not connected" }
         if store.simkl.isSyncing { return "Syncing…" }
         if store.simkl.error != nil { return "Needs attention" }

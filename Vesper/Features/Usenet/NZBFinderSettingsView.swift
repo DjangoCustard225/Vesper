@@ -102,10 +102,12 @@ private final class NZBFinderDraft {
                 guard operation == token else { return }
                 service.setEnabled(enableSearch)
                 service.setIncludeSeasonPacks(packs)
+                Haptics.play(.success)
                 finish()
             } catch is CancellationError {
             } catch {
                 guard operation == token, !Task.isCancelled else { return }
+                Haptics.play(.error)
                 self.error = error.localizedDescription
             }
         }

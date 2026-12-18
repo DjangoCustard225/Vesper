@@ -6,6 +6,10 @@ import Network
 public actor UsenetHTTPServer {
     private var listener: NWListener?
     private var peers: [UUID: NetworkWire] = [:]
+    /// Peers oldest first, so a new connection can replace one the player has walked away from.
+    private var arrivals: [UUID] = []
+    /// Listener restarts since one last came up, so a port that stays unavailable isn't retried forever.
+    private var restarts = 0
     private var tasks: [UUID: Task<Void, Never>] = [:]
     private var session: UsenetSession?
     private var video: UsenetVideo?
@@ -20,25 +24,26 @@ public actor UsenetHTTPServer {
     ) async throws -> URL {
         await stop()
         self.session = session; self.video = video; self.onFailure = onFailure
+        restarts = 0
         let ext = (video.name as NSString).pathExtension.lowercased()
         path = "/" + UUID().uuidString + "/video." + (UsenetVideo.isVideo(video.name) ? ext : "bin")
-        let parameters = NWParameters.tcp
-        parameters.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: .any)
-        let listener = try NWListener(using: parameters)
+        let listener = try Self.listener(port: .any)
         self.listener = listener
         listener.newConnectionHandler = { [weak self] connection in Task { await self?.accept(connection) } }
         let selectedPath = path
         let url: URL = try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
                 let result = WireResult<URL>(continuation)
-                listener.stateUpdateHandler = { [weak listener] state in
+                listener.stateUpdateHandler = { [weak self, weak listener] state in
                     switch state {
                     case .ready:
                         guard let port = listener?.port?.rawValue,
                             let url = URL(string: "http://127.0.0.1:\(port)\(selectedPath)")
                         else { result.finish(.failure(UsenetError.connection)); return }
                         result.finish(.success(url))
-                    case .failed, .cancelled: result.finish(.failure(UsenetError.connection))
+                    case .failed, .cancelled:
+                        result.finish(.failure(UsenetError.connection))
+                        if let listener { Task { await self?.listenerEnded(listener) } }
                     default: break
                     }
                 }
@@ -51,10 +56,49 @@ public actor UsenetHTTPServer {
         port = listener.port!.rawValue
         return url
     }
+    private static func listener(port: NWEndpoint.Port) throws -> NWListener {
+        let parameters = NWParameters.tcp
+        parameters.allowLocalEndpointReuse = true
+        parameters.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: port)
+        return try NWListener(using: parameters)
+    }
+    /// iOS can close listening sockets while the app is suspended, and the player's URL names this
+    /// port. Without a listener there, coming back to a paused Usenet stream played nothing.
+    private func listenerEnded(_ ended: NWListener) async {
+        guard listener === ended, session != nil, restarts < 5,
+            let port = NWEndpoint.Port(rawValue: port), port != .any
+        else { return }
+        restarts += 1
+        if restarts > 1 { try? await Task.sleep(for: .milliseconds(200)) }
+        guard listener === ended, session != nil, let replacement = try? Self.listener(port: port) else {
+            return
+        }
+        listener = replacement
+        replacement.newConnectionHandler = { [weak self] connection in
+            Task { await self?.accept(connection) }
+        }
+        replacement.stateUpdateHandler = { [weak self, weak replacement] state in
+            guard let replacement else { return }
+            switch state {
+            case .ready: Task { await self?.listenerReady(replacement) }
+            case .failed, .cancelled: Task { await self?.listenerEnded(replacement) }
+            default: break
+            }
+        }
+        replacement.start(queue: Self.queue)
+    }
+    private func listenerReady(_ ready: NWListener) { if listener === ready { restarts = 0 } }
     private func accept(_ connection: NWConnection) {
-        guard peers.count < 12, session != nil else { connection.cancel(); return }
+        guard session != nil else { connection.cancel(); return }
+        // The player opens a new connection when it gives up on one (a seek, or coming back from the
+        // background). One it left open, for example blocked mid-send, must not hold a slot forever.
+        while peers.count >= 12, let oldest = arrivals.first {
+            arrivals.removeFirst()
+            tasks.removeValue(forKey: oldest)?.cancel()
+            peers.removeValue(forKey: oldest)?.close()
+        }
         let id = UUID(), peer = NetworkWire(connection: connection)
-        peers[id] = peer
+        peers[id] = peer; arrivals.append(id)
         tasks[id] = Task { await self.handle(id, peer: peer) }
     }
     private func headers(_ peer: NetworkWire) async throws -> Data {
@@ -78,7 +122,10 @@ public actor UsenetHTTPServer {
         }
     }
     private func handle(_ id: UUID, peer: NetworkWire) async {
-        defer { peer.close(); peers[id] = nil; tasks[id] = nil }
+        defer {
+            peer.close(); peers[id] = nil; tasks[id] = nil
+            arrivals.removeAll { $0 == id }
+        }
         var started = false
         var readingSource = false
         do {
@@ -157,7 +204,8 @@ public actor UsenetHTTPServer {
     }
     public func stop() async {
         listener?.cancel(); listener = nil
-        tasks.values.forEach { $0.cancel() }; peers.values.forEach { $0.close() }; tasks = [:]; peers = [:]
+        tasks.values.forEach { $0.cancel() }; peers.values.forEach { $0.close() }
+        tasks = [:]; peers = [:]; arrivals = []
         let previous = session; session = nil; video = nil; onFailure = nil
         await previous?.stop()
     }

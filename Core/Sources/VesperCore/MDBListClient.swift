@@ -76,6 +76,10 @@ public actor MDBListClient {
     private var memory = ExpiringCache<TitleRatings>(lifetime: MDBListClient.lifetime, capacity: 256)
     private var requests = SharedRequestPool<TitleRatings>()
     private var generation = UUID()
+    /// After MDBList reports the key's quota as spent, titles wait this long before asking again.
+    static let limitPause: TimeInterval = 60 * 60
+    /// Keys whose limit was reached, with when to ask again.
+    private var pausedUntil: [String: Date] = [:]
 
     public init(session: URLSession? = nil, cache: ResponseCache? = nil) {
         ownsSession = session == nil
@@ -118,23 +122,38 @@ public actor MDBListClient {
         if let cached = memory.value(for: title.key, now: now) { return cached }
         let token = generation, requests = requests
         let diskToken = await disk?.token()
-        if let cached = await disk?.value(TitleRatings.self, key: title.key, ttl: Self.lifetime, now: now),
-            cached.isFresh
-        {
+        let cached = await disk?.value(TitleRatings.self, key: title.key, ttl: Self.lifetime, now: now)
+        if let cached, cached.isFresh {
             guard token == generation else { throw CancellationError() }
             memory.insert(cached.value, for: title.key, now: cached.savedAt)
             return cached.value
         }
-        let value = try await requests.value(for: title.key) { try await self.fetch(title, key: key) }
-        try Task.checkCancellation()
-        guard token == generation else { throw CancellationError() }
-        memory.insert(value, for: title.key, now: now)
-        await disk?.save(value, key: title.key, token: diskToken, now: now)
-        return value
+        do {
+            guard Date() >= pausedUntil[key, default: .distantPast] else { throw MDBListError.limitReached }
+            let value = try await requests.value(for: title.key) { try await self.fetch(title, key: key) }
+            try Task.checkCancellation()
+            guard token == generation else { throw CancellationError() }
+            memory.insert(value, for: title.key, now: now)
+            await disk?.save(value, key: title.key, token: diskToken, now: now)
+            return value
+        } catch {
+            if error as? MDBListError == .limitReached, token == generation,
+                Date() >= pausedUntil[key, default: .distantPast]
+            {
+                pausedUntil = [key: Date().addingTimeInterval(Self.limitPause)]
+            }
+            // While MDBList is down, limited or out of reach, older scores beat none. A rejected
+            // key is not hidden this way, so Settings can still report it.
+            guard let cached, token == generation, !Task.isCancelled, error as? MDBListError != .invalidKey,
+                !(error is CancellationError)
+            else { throw error }
+            return cached.value
+        }
     }
 
     public func clearCache() async throws {
         generation = UUID()
+        pausedUntil = [:]
         let previous = requests
         requests = SharedRequestPool()
         memory.removeAll()

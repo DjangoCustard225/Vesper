@@ -5,7 +5,10 @@ import VesperCore
 struct DataSettingsView: View {
     @Environment(AppStore.self) private var store
     @State private var document = ExportDocument(data: Data())
-    @State private var filename = AppIdentity.filePrefix + "-library"
+    @State private var filename = AppIdentity.filePrefix + "-backup"
+    @State private var choosingParts = false
+    /// What the backup sheet chose; saved once the sheet has closed.
+    @State private var chosenParts: VesperBackup.Parts?
     @State private var exporting = false
     @State private var importing = false
     @State private var message: String?
@@ -14,15 +17,10 @@ struct DataSettingsView: View {
     var body: some View {
         Form {
             Section {
-                Button("Export library backup", systemImage: "square.and.arrow.up") {
-                    do {
-                        document = ExportDocument(data: try store.exportLibrary())
-
-                        filename = AppIdentity.filePrefix + "-library"
-                        exporting = true
-                    } catch { message = error.localizedDescription }
-                }
-                Button("Import library backup", systemImage: "square.and.arrow.down") { importing = true }
+                Button("Export Backup", systemImage: "square.and.arrow.up") { choosingParts = true }
+                Button("Import Backup", systemImage: "square.and.arrow.down") { importing = true }
+            } footer: {
+                Text("Move your library, add-ons and API keys to another device.")
             }
             Section {
                 Button {
@@ -31,8 +29,10 @@ struct DataSettingsView: View {
                         defer { working = false }
                         do {
                             try await store.clearCache()
+                            Haptics.play(.success)
                             message = "Cache cleared."
                         } catch {
+                            Haptics.play(.error)
                             message = error.localizedDescription
                         }
                     }
@@ -45,7 +45,7 @@ struct DataSettingsView: View {
                 }
             }
             Section {
-                Button("Export diagnostics", systemImage: "doc.text") {
+                Button("Export Diagnostics", systemImage: "doc.text") {
                     Task {
                         do {
                             document = ExportDocument(data: try await DiagnosticRecorder.shared.export())
@@ -60,7 +60,12 @@ struct DataSettingsView: View {
             .fileExporter(
                 isPresented: $exporting, document: document, contentType: .json, defaultFilename: filename
             ) { result in
-                if case .failure(let error) = result { message = error.localizedDescription }
+                switch result {
+                case .success: Haptics.play(.success)
+                case .failure(let error):
+                    Haptics.play(.error)
+                    message = error.localizedDescription
+                }
             }
             .fileImporter(isPresented: $importing, allowedContentTypes: [.json]) { result in
                 guard case .success(let url) = result else {
@@ -71,11 +76,17 @@ struct DataSettingsView: View {
                 Task {
                     defer { working = false }
                     do {
-                        let data = try await Task.detached { try Self.readBackup(url) }.value
-                        try await store.restoreLibrary(data)
-                        message = "Backup merged into your library."
-                    } catch { message = error.localizedDescription }
+                        let contents = try await Task.detached { try VesperBackup.read(url) }.value
+                        message = try await VesperBackup.restore(contents, store: store)
+                        Haptics.play(.success)
+                    } catch {
+                        Haptics.play(.error)
+                        message = error.localizedDescription
+                    }
                 }
+            }
+            .sheet(isPresented: $choosingParts, onDismiss: exportChosenParts) {
+                BackupPartsSheet { chosenParts = $0 }
             }
             .alert("Data", isPresented: Binding(get: { message != nil }, set: { if !$0 { message = nil } })) {
                 Button("OK") { message = nil }
@@ -84,14 +95,59 @@ struct DataSettingsView: View {
             }
     }
 
-    private nonisolated static func readBackup(_ url: URL) throws -> Data {
-        let access = url.startAccessingSecurityScopedResource()
-        defer { if access { url.stopAccessingSecurityScopedResource() } }
-        let size = try url.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
-        guard size <= 8 * 1024 * 1024 else { throw LibraryError.tooLarge }
-        let data = try Data(contentsOf: url)
-        _ = try LibraryRepository.decode(data)
-        return data
+    private func exportChosenParts() {
+        guard let parts = chosenParts else { return }
+        chosenParts = nil
+        do {
+            document = ExportDocument(data: try VesperBackup.export(parts, store: store))
+            filename = AppIdentity.filePrefix + "-backup"
+            exporting = true
+        } catch { message = error.localizedDescription }
+    }
+}
+
+/// Chooses what goes into a backup before it's saved.
+private struct BackupPartsSheet: View {
+    let export: (VesperBackup.Parts) -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var library = true
+    @State private var addons = true
+    @State private var keys = true
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    Toggle("Library", isOn: $library)
+                    Toggle("Add-ons", isOn: $addons)
+                    Toggle("API Keys", isOn: $keys)
+                } footer: {
+                    if keys || addons {
+                        Text(
+                            "API keys, Usenet passwords and add-on links are saved as plain text. Keep the file private. Trakt and Simkl sign in on each device."
+                        )
+                    }
+                }
+            }
+            .navigationTitle("Export Backup").navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel", systemImage: "xmark") { dismiss() }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Export", systemImage: "checkmark") {
+                        var parts: VesperBackup.Parts = []
+                        if library { parts.insert(.library) }
+                        if addons { parts.insert(.addons) }
+                        if keys { parts.insert(.keys) }
+                        export(parts)
+                        dismiss()
+                    }
+                    .disabled(!library && !addons && !keys)
+                }
+            }
+        }
+        .presentationDetents([.medium])
     }
 }
 

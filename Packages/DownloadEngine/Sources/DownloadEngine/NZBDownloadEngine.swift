@@ -87,16 +87,6 @@ public actor NZBDownloadEngine {
         await currentTask?.value
     }
 
-    /// Persist the current checkpoint immediately. Call before the app suspends so an interrupted
-    /// download resumes from the latest state instead of the last debounced write.
-    public func flushCheckpoint() async {
-        guard let checkpointStore else { return }
-        await checkpointStore.flush(
-            Checkpoint(
-                jobID: jobID, completedSegmentIDs: completed, missingSegmentIDs: missing,
-                finalizedFilenames: finalizedNames, decodedSizes: decodedSizes))
-    }
-
     // MARK: - Orchestration
 
     private func execute(

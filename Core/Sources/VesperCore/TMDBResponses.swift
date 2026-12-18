@@ -77,9 +77,13 @@ struct TMDBDetails: Decodable {
             let voteAverage: Double?
         }
         let posters: [Asset]?
+        let backdrops: [Asset]?
         let logos: [Asset]?
     }
-    struct ExternalIDs: Decodable { let imdbId: String? }
+    struct ExternalIDs: Decodable {
+        let imdbId: String?
+        let tvdbId: Int?
+    }
     struct Season: Decodable {
         let seasonNumber: Int
         let episodeCount: Int?
@@ -120,6 +124,79 @@ struct TMDBDetails: Decodable {
     let externalIds: ExternalIDs?
     let seasons: [Season]?
     let images: Images?
+    let originalLanguage: String?
+    let productionCompanies: [Named]?
+    let networks: [Named]?
+    let productionCountries: [Country]?
+    let originCountry: [String]?
+    let status: String?
+    let numberOfSeasons: Int?
+    let numberOfEpisodes: Int?
+    let releaseDates: ReleaseDates?
+    let contentRatings: ContentRatings?
+    let keywords: Keywords?
+
+    /// Movies list keywords under "keywords", series under "results".
+    struct Keywords: Decodable {
+        let keywords: [Named]?
+        let results: [Named]?
+    }
+
+    struct Named: Decodable { let name: String? }
+    struct Country: Decodable { let iso31661: String? }
+    struct ReleaseDates: Decodable {
+        struct Region: Decodable {
+            struct Release: Decodable {
+                let certification: String?
+                let type: Int?
+            }
+            let iso31661: String?
+            let releaseDates: [Release]?
+        }
+        let results: [Region]?
+    }
+    struct ContentRatings: Decodable {
+        struct Rating: Decodable {
+            let iso31661: String?
+            let rating: String?
+        }
+        let results: [Rating]?
+    }
+
+    /// The US rating, preferring the theatrical release's.
+    private var certification: String? {
+        func clean(_ value: String?) -> String? {
+            let trimmed = value?.trimmingCharacters(in: .whitespacesAndNewlines)
+            return trimmed?.isEmpty == false ? trimmed : nil
+        }
+        if let ratings = contentRatings?.results {
+            return ratings.first { $0.iso31661 == "US" }.flatMap { clean($0.rating) }
+        }
+        let releases = releaseDates?.results?.first { $0.iso31661 == "US" }?.releaseDates ?? []
+        return releases.first { $0.type == 3 }.flatMap { clean($0.certification) }
+            ?? releases.lazy.compactMap { clean($0.certification) }.first
+    }
+
+    private func information(type: String) -> TitleInformation {
+        func names(_ list: [Named]?) -> [String] {
+            var seen = Set<String>()
+            return (list ?? []).compactMap { $0.name?.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .filter { !$0.isEmpty && seen.insert($0).inserted }
+        }
+        let date = (type == "tv" ? firstAirDate : releaseDate).flatMap { $0.count == 10 ? $0 : nil }
+        let countries =
+            type == "tv" ? (originCountry ?? []) : (productionCountries ?? []).compactMap(\.iso31661)
+        return TitleInformation(
+            released: date, certification: certification,
+            studios: Array(names(productionCompanies).prefix(3)),
+            networks: Array(names(networks).prefix(3)),
+            originalLanguage: originalLanguage.flatMap { $0.isEmpty ? nil : $0 },
+            countries: Array(countries.filter { !$0.isEmpty }.prefix(3)),
+            status: type == "tv" ? status.flatMap { $0.isEmpty ? nil : $0 } : nil,
+            seasonCount: type == "tv" ? numberOfSeasons.flatMap { $0 > 0 ? $0 : nil } : nil,
+            episodeCount: type == "tv" ? numberOfEpisodes.flatMap { $0 > 0 ? $0 : nil } : nil,
+            keywords: Array(names(keywords?.keywords ?? keywords?.results).prefix(16)))
+    }
 
     func enrichment(type: String, configuration: TMDBConfiguration) -> MetadataEnrichment {
         let credits = type == "tv" ? aggregateCredits : credits
@@ -186,6 +263,18 @@ struct TMDBDetails: Decodable {
             configuration.image(
                 $0.filePath, sizes: configuration.images.posterSizes, preferred: "original")
         }.first
+        // Cards and banners that set a title logo over the artwork need art without the title
+        // printed on it, or the name shows twice.
+        let textlessBackdropURL = (images?.backdrops ?? []).filter {
+            $0.iso6391 == nil || $0.iso6391?.isEmpty == true
+        }.max {
+            if ($0.voteAverage ?? 0) != ($1.voteAverage ?? 0) {
+                return ($0.voteAverage ?? 0) < ($1.voteAverage ?? 0)
+            }
+            return ($0.width ?? 0) < ($1.width ?? 0)
+        }.flatMap {
+            configuration.image($0.filePath, sizes: configuration.images.backdropSizes, preferred: "w1280")
+        }
         let logos = (images?.logos ?? []).filter {
             ($0.iso6391 == "en" || $0.iso6391 == nil)
                 && ($0.filePath?.lowercased().hasSuffix(".png") == true
@@ -208,7 +297,7 @@ struct TMDBDetails: Decodable {
 
             return prefix.count == 4 && Int(prefix) != nil ? prefix : nil
         }
-        return MetadataEnrichment(
+        var value = MetadataEnrichment(
             id: id, mediaType: type, overview: overview, tagline: tagline,
             posterURL: configuration.image(
                 posterPath, sizes: configuration.images.posterSizes, preferred: "w500"),
@@ -230,6 +319,10 @@ struct TMDBDetails: Decodable {
                     (seasons ?? []).filter { $0.seasonNumber >= 0 && ($0.episodeCount ?? 1) > 0 }.map(
                         \.seasonNumber))
             ).sorted())
+        value.textlessBackdropURL = textlessBackdropURL
+        value.externalTVDBID = externalIds?.tvdbId.flatMap { $0 > 0 ? $0 : nil }
+        value.information = information(type: type)
+        return value
     }
 }
 
