@@ -1,15 +1,8 @@
 import Foundation
+
 #if canImport(FoundationNetworking)
 import FoundationNetworking
 #endif
-
-private final class TVDBRedirectGuard: NSObject, URLSessionTaskDelegate, Sendable {
-    func urlSession(
-        _ session: URLSession, task: URLSessionTask,
-        willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest,
-        completionHandler: @escaping (URLRequest?) -> Void
-    ) { completionHandler(nil) }
-}
 
 public actor TVDBClient {
     private let session: URLSession
@@ -26,23 +19,16 @@ public actor TVDBClient {
         retryPolicy: RetryPolicy = RetryPolicy()
     ) {
         ownsSession = session == nil
-        if let session {
-            self.session = session
-        } else {
-            let config = URLSessionConfiguration.ephemeral
-            config.urlCache = nil
-            config.httpCookieStorage = nil
-            config.timeoutIntervalForRequest = 15
-            config.timeoutIntervalForResource = 25
-            config.httpMaximumConnectionsPerHost = 4
-            self.session = URLSession(
-                configuration: config, delegate: TVDBRedirectGuard(), delegateQueue: nil)
-        }
+        self.session =
+            session ?? .service(requestTimeout: 15, resourceTimeout: 25, connectionsPerHost: 4)
         disk = cache
         transport = HTTPTransport(session: self.session, policy: retryPolicy)
     }
 
     deinit { if ownsSession { session.invalidateAndCancel() } }
+
+    /// Sends the next requests over new connections.
+    public func renewConnections() async { await session.renewConnections() }
 
     public func invalidate() async {
         generation = UUID()
@@ -284,23 +270,18 @@ public actor TVDBClient {
     }
 
     public func tmdbPersonID(_ id: Int, credentials: TVDBCredentials) async throws -> Int? {
-        guard id > 0 else { return nil }
-        guard
-            let person = try await fetch(
-                TVDBPerson.self, path: "people/\(id)/extended", credentials: credentials)?.data,
-            person.id == id
-        else { return nil }
-        return person.remoteIds?.compactMap(\.tmdbID).first
+        try await person(id, credentials: credentials)?.remoteIds?.compactMap(\.tmdbID).first
     }
 
-    /// English biography, dates and aliases for a person. Shares the cached record above.
+    /// English biography, dates and aliases for a person.
     public func personDetails(_ id: Int, credentials: TVDBCredentials) async throws -> TVDBPersonDetails? {
+        try await person(id, credentials: credentials)?.details
+    }
+
+    private func person(_ id: Int, credentials: TVDBCredentials) async throws -> TVDBPerson? {
         guard id > 0 else { return nil }
-        guard
-            let person = try await fetch(
-                TVDBPerson.self, path: "people/\(id)/extended", credentials: credentials)?.data,
-            person.id == id
-        else { return nil }
-        return person.details
+        let person = try await fetch(
+            TVDBPerson.self, path: "people/\(id)/extended", credentials: credentials)?.data
+        return person?.id == id ? person : nil
     }
 }

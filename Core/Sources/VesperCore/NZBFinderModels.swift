@@ -40,9 +40,11 @@ public struct NZBSearchContext: Hashable, Sendable {
             guard let s = episode?.season, let e = episode?.episode, s >= 0, e > 0 else {
                 throw NZBFinderError.missingEpisode
             }
-            season = s; self.episode = e
+            season = s
+            self.episode = e
         } else {
-            season = nil; self.episode = nil
+            season = nil
+            self.episode = nil
         }
         guard !item.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, item.name.utf8.count <= 2048
         else { throw NZBFinderError.unsupported }
@@ -54,6 +56,7 @@ public struct NZBSearchContext: Hashable, Sendable {
         tvdbID = item.tvdbID.flatMap { $0 > 0 ? $0 : nil }
         airDate = episode?.released.map { String($0.prefix(10)) }
     }
+
     var key: String {
         [
             title, year ?? "", imdbID ?? "", String(tmdbID ?? 0), String(tvdbID ?? 0), String(season ?? -1),
@@ -75,9 +78,14 @@ public struct NZBRelease: Identifiable, Hashable, Sendable {
         id: String, title: String, size: Int64? = nil, posted: Date? = nil, isSeasonPack: Bool = false,
         requiresPassword: Bool = false
     ) {
-        self.id = id; self.title = title; self.size = size; self.posted = posted
-        self.isSeasonPack = isSeasonPack; self.requiresPassword = requiresPassword
+        self.id = id
+        self.title = title
+        self.size = size
+        self.posted = posted
+        self.isSeasonPack = isSeasonPack
+        self.requiresPassword = requiresPassword
     }
+
     public var streamOption: StreamOption {
         // This reference deliberately contains no API key. Only the indexer client authenticates retrieval.
         var url = URLComponents(string: "https://nzbfinder.ws/api")!
@@ -91,16 +99,22 @@ public struct NZBRelease: Identifiable, Hashable, Sendable {
         return StreamOption(addonName: "NZBFinder", source: source, nzbRelease: self)
     }
 }
+
 public struct NZBSearchCursor: Hashable, Sendable {
     public let offset: Int
     public let titleSearch: Bool
-    public init(offset: Int, titleSearch: Bool) { self.offset = offset; self.titleSearch = titleSearch }
+    public init(offset: Int, titleSearch: Bool) {
+        self.offset = offset
+        self.titleSearch = titleSearch
+    }
 }
+
 public struct NZBSearchPage: Sendable {
     public let releases: [NZBRelease]
     public let next: NZBSearchCursor?
     public init(releases: [NZBRelease], next: NZBSearchCursor? = nil) {
-        self.releases = releases; self.next = next
+        self.releases = releases
+        self.next = next
     }
 }
 
@@ -308,6 +322,7 @@ enum NewznabIdentity {
         let number = String(value.drop(while: { $0 == "0" }))
         return number.isEmpty ? nil : number
     }
+
     static func releaseID(_ value: String) -> String? {
         var value = value.trimmingCharacters(in: .whitespacesAndNewlines)
         if let parts = URLComponents(string: value),
@@ -342,5 +357,8 @@ enum NewznabIdentity {
 public struct NZBDownload: Sendable {
     public let data: Data
     public let password: String?
-    public init(data: Data, password: String? = nil) { self.data = data; self.password = password }
+    public init(data: Data, password: String? = nil) {
+        self.data = data
+        self.password = password
+    }
 }

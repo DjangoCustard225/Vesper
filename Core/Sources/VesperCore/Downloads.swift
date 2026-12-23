@@ -231,7 +231,8 @@ public struct DownloadRepository: Sendable {
     private let write: @Sendable (Data, URL) throws -> Void
     public init(url: URL) { self.init(url: url, write: { try PersistenceIO.write($0, $1) }) }
     public init(url: URL, write: @escaping @Sendable (Data, URL) throws -> Void) {
-        self.url = url; self.write = write
+        self.url = url
+        self.write = write
     }
 
     public func load() throws -> DownloadLibrary {
@@ -288,7 +289,11 @@ public struct DownloadTaskKey: Sendable {
     public let id: UUID
     public let attempt: UUID
     public var description: String { id.uuidString + "/" + attempt.uuidString }
-    public init(id: UUID, attempt: UUID) { self.id = id; self.attempt = attempt }
+    public init(id: UUID, attempt: UUID) {
+        self.id = id
+        self.attempt = attempt
+    }
+
     public init?(_ value: String?) {
         let parts = value?.split(separator: "/") ?? []
         guard parts.count == 2, let id = UUID(uuidString: String(parts[0])),
@@ -304,7 +309,10 @@ public struct DownloadReceipt: Sendable {
     public let mime: String?
     public let total: Int64?
     public init(location: URL, status: Int, mime: String?, total: Int64?) {
-        self.location = location; self.status = status; self.mime = mime; self.total = total
+        self.location = location
+        self.status = status
+        self.mime = mime
+        self.total = total
     }
 }
 

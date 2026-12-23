@@ -13,6 +13,8 @@ import VesperCore
     private var server: UsenetHTTPServer?
     private var pool: FallbackArticleSource?
     private var opened: ContinuousClock.Instant?
+    /// Connections opened while a list of sources is on screen, for whichever one is chosen.
+    private var ready: (providers: [UsenetProvider], pool: FallbackArticleSource, expiry: Task<Void, Never>)?
     private let root: URL
     private let cleanup: Task<Void, Never>
     private init() {
@@ -23,7 +25,7 @@ import VesperCore
             storageError = error.localizedDescription
         }
         let root = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("UsenetStreaming", isDirectory: true)
+            .appending(path: "UsenetStreaming", directoryHint: .isDirectory)
         self.root = root
         cleanup = Task.detached {
             try? FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
@@ -38,6 +40,7 @@ import VesperCore
         }
         raiseConnectionsOnce()
     }
+
     /// One-time move of saved providers to the 50-connection default. The pool lowers the count
     /// on its own if a provider allows fewer, and the Settings value can still be changed.
     private func raiseConnectionsOnce() {
@@ -50,7 +53,9 @@ import VesperCore
                 try save(primary)
             }
             let raised = backupProviders.map { backup in
-                var backup = backup; backup.connections = max(backup.connections, target); return backup
+                var backup = backup
+                backup.connections = max(backup.connections, target)
+                return backup
             }
             if raised != backupProviders { try saveBackupProviders(raised) }
             UserDefaults.standard.set(true, forKey: flag)
@@ -58,11 +63,21 @@ import VesperCore
             storageError = error.localizedDescription
         }
     }
+
     func save(_ value: UsenetProvider) throws {
         let validated = try value.validated()
-        try SecureStorage.save(validated, for: .usenetProvider); provider = validated; storageError = nil
+        try SecureStorage.save(validated, for: .usenetProvider)
+        provider = validated
+        storageError = nil
     }
-    /// Picks up providers sync saved from another device.
+
+    func removeProvider() throws {
+        try SecureStorage.delete(.usenetProvider)
+        provider = nil
+        storageError = nil
+    }
+
+    /// Picks up providers a restored backup saved.
     func reload() {
         do {
             let primary = try SecureStorage.load(.usenetProvider)
@@ -74,19 +89,25 @@ import VesperCore
             // Unreadable while locked: keep the providers already loaded.
         }
     }
+
     func saveBackupProviders(_ providers: [UsenetProvider]) throws {
         let values = try providers.map { try $0.validated() }
         try SecureStorage.save(values, for: .usenetBackupProviders)
         backupProviders = values
     }
+
     func test(_ value: UsenetProvider) async throws {
         let pool = try NNTPPool(provider: value.validated())
         do {
             try await pool.test()
             try Task.checkCancellation()
-        } catch { await pool.stop(); throw error }
+        } catch {
+            await pool.stop()
+            throw error
+        }
         await pool.stop()
     }
+
     func prepare(
         token: UUID, source: StreamSource? = nil, data: Data? = nil, name: String? = nil,
         passwords: [String] = [], episodeTarget: UsenetEpisodeTarget? = nil,
@@ -96,8 +117,14 @@ import VesperCore
         defer { if !prepared { DownloadManager.shared.releaseUsenetPlayback(token) } }
         let oldToken = self.token
         let oldServer = server, oldSession = session, oldPool = pool
-        self.token = token; server = nil; session = nil; pool = nil; opened = nil
-        await oldServer?.stop(); await oldSession?.stop(); await oldPool?.stop()
+        self.token = token
+        server = nil
+        session = nil
+        pool = nil
+        opened = nil
+        await oldServer?.stop()
+        await oldSession?.stop()
+        await oldPool?.stop()
         if let oldToken { DownloadManager.shared.releaseUsenetPlayback(oldToken) }
         await cleanup.value
         try Task.checkCancellation()
@@ -109,7 +136,7 @@ import VesperCore
             servers: source?.servers ?? [], saved: provider, backups: backupProviders)
         // Open connections while the NZB downloads and the files are checked, so logins are
         // finished before the first article is needed.
-        let pool = try FallbackArticleSource(providers: providers)
+        let pool = try takeReady(for: providers) ?? FallbackArticleSource(providers: providers)
         self.pool = pool
         Task { await pool.warm(Self.warmConnections) }
         let bytes: Data
@@ -134,18 +161,22 @@ import VesperCore
         onStage?(.checkingFiles)
         let session = try UsenetSession(
             manifest: manifest, source: pool,
-            cacheDirectory: root.appendingPathComponent(token.uuidString, isDirectory: true),
+            cacheDirectory: root.appending(path: token.uuidString, directoryHint: .isDirectory),
             episodeTarget: source?.fileIdx == nil && source?.fileMustInclude == nil ? episodeTarget : nil)
         self.session = session
         let catalog = try await session.catalog(
             includingAuxiliaryVideos: source?.fileIdx != nil, selectedVideoIndex: source?.fileIdx)
         try Task.checkCancellation()
-        guard self.token == token else { await session.stop(); throw CancellationError() }
+        guard self.token == token else {
+            await session.stop()
+            throw CancellationError()
+        }
         let videos = try UsenetSelection.candidates(
             catalog, fileIndex: nil, pattern: source?.fileMustInclude)
         prepared = true
         return videos
     }
+
     func open(_ video: UsenetVideo, token: UUID, onFailure: @escaping @MainActor @Sendable (String) -> Void)
         async throws -> URL
     {
@@ -153,25 +184,66 @@ import VesperCore
         // The player reads the file's start and, for most containers, its index at the end first.
         Task { await session.warmUp(video: video) }
         opened = ContinuousClock.now
-        let server = UsenetHTTPServer(); self.server = server
+        let server = UsenetHTTPServer()
+        self.server = server
         let url = try await server.start(video: video, session: session) { [weak self] error in
             Task { @MainActor in if self?.token == token { onFailure(error.localizedDescription) } }
         }
-        guard self.token == token else { await server.stop(); throw CancellationError() }; return url
+        guard self.token == token else {
+            await server.stop()
+            throw CancellationError()
+        }
+        return url
     }
+
     func stop(_ token: UUID?) async {
         guard let token, token == self.token else { return }
         let oldServer = server, oldSession = session, oldPool = pool
-        self.token = nil; server = nil; session = nil; pool = nil
+        self.token = nil
+        server = nil
+        session = nil
+        pool = nil
         await oldServer?.stop()
         if let oldSession, let started = opened {
             await Self.record(oldSession, pool: oldPool, since: started)
         }
         opened = nil
-        await oldSession?.stop(); await oldPool?.stop()
+        await oldSession?.stop()
+        await oldPool?.stop()
         DownloadManager.shared.releaseUsenetPlayback(token)
     }
     private static let warmConnections = 20
+
+    /// Signs in to the provider ahead of a choice, which otherwise takes several round trips after it.
+    /// Providers limit connections per account, so downloads in progress keep them all to themselves.
+    func warmUp() {
+        guard token == nil, ready == nil, provider != nil, !DownloadManager.shared.isDownloadingFromUsenet,
+            let providers = try? UsenetProvider.selection(
+                servers: [], saved: provider, backups: backupProviders),
+            let pool = try? FallbackArticleSource(providers: providers)
+        else { return }
+        Task { await pool.warm(Self.warmConnections) }
+        // Providers drop quiet connections, so ones nobody used are closed.
+        let expiry = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(45))
+            guard !Task.isCancelled else { return }
+            self?.ready = nil
+            await pool.stop()
+        }
+        ready = (providers, pool, expiry)
+    }
+
+    private func takeReady(for providers: [UsenetProvider]) -> FallbackArticleSource? {
+        guard let ready else { return nil }
+        self.ready = nil
+        ready.expiry.cancel()
+        guard ready.providers == providers else {
+            Task { await ready.pool.stop() }
+            return nil
+        }
+        return ready.pool
+    }
+
     /// Saves how the session performed to the exportable diagnostics log.
     private static func record(
         _ session: UsenetSession, pool: FallbackArticleSource?, since: ContinuousClock.Instant
@@ -193,8 +265,10 @@ import VesperCore
         await DiagnosticRecorder.shared.recordUsenet(
             summary, milliseconds: milliseconds(since.duration(to: .now)))
     }
+
     nonisolated static func fetch(_ url: URL) async throws -> NZBDownload {
-        let config = URLSessionConfiguration.ephemeral; config.urlCache = nil
+        let config = URLSessionConfiguration.ephemeral
+        config.urlCache = nil
         let session = URLSession(configuration: config)
         defer { session.invalidateAndCancel() }
         let request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 45)
@@ -209,11 +283,14 @@ import VesperCore
         guard response.statusCode == 200 else { throw UsenetError.invalidNZB }
         return NZBDownload(data: data, password: response.value(forHTTPHeaderField: "x-dnzb-password"))
     }
+
     nonisolated static func importFile(_ url: URL) throws -> Data {
-        let access = url.startAccessingSecurityScopedResource();
+        let access = url.startAccessingSecurityScopedResource()
         defer { if access { url.stopAccessingSecurityScopedResource() } }
-        let handle = try FileHandle(forReadingFrom: url); defer { try? handle.close() }
+        let handle = try FileHandle(forReadingFrom: url)
+        defer { try? handle.close() }
         let data = try handle.read(upToCount: 16 * 1024 * 1024 + 1) ?? Data()
-        guard !data.isEmpty, data.count <= 16 * 1024 * 1024 else { throw UsenetError.invalidNZB }; return data
+        guard !data.isEmpty, data.count <= 16 * 1024 * 1024 else { throw UsenetError.invalidNZB }
+        return data
     }
 }

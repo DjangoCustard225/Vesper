@@ -1,7 +1,7 @@
 import Foundation
 import Security
-import VesperCore
 import UsenetEngine
+import VesperCore
 
 enum SecureStorage {
     struct Key<Value: Codable>: Sendable {
@@ -32,6 +32,8 @@ enum SecureStorage {
     struct Snapshot {
         /// nil when the combined read failed; values are then read one at a time.
         fileprivate let items: [String: Data]?
+
+        var isReadable: Bool { items != nil }
 
         func load<Value>(_ key: Key<Value>) throws -> Value? {
             guard let items else { return try SecureStorage.load(key) }
@@ -104,10 +106,10 @@ extension SecureStorage.Key where Value == String {
 
     static var tmdbCredential: Self { Self(account: "tmdbCredential") }
     static var mdblistKey: Self { Self(account: "mdblistKey") }
-    static var fanartKey: Self { Self(account: "fanartKey") }
 
     static var heroCatalog: Self { Self(account: "heroCatalog") }
-    static var retiredFanartCredentials: Self { Self(account: "fanartCredentials") }
+    /// What earlier versions saved for fanart.tv, kept only so it can be deleted.
+    static var retiredFanart: [Self] { [Self(account: "fanartCredentials"), Self(account: "fanartKey")] }
 }
 
 extension SecureStorage.Key where Value == CatalogPreferences {
@@ -117,6 +119,7 @@ extension SecureStorage.Key where Value == CatalogPreferences {
 extension SecureStorage.Key where Value == TVDBCredentials {
     static var tvdbCredentials: Self { Self(account: "tvdbCredentials") }
 }
+
 extension SecureStorage.Key where Value == TraktTokens {
     static var traktTokens: Self { Self(account: "traktTokens") }
 }
@@ -139,14 +142,14 @@ enum StorageError: LocalizedError {
 /// signed out of both. Updates keep their logins: they already have data or the marker.
 enum FreshInstall {
     private static let supportDirectory = LibraryStorage.url.deletingLastPathComponent()
-    private static var marker: URL { supportDirectory.appendingPathComponent("install-marker") }
+    private static var marker: URL { supportDirectory.appending(path: "install-marker") }
 
-    /// Runs once per launch before the stores read their logins; the marker makes later calls no-ops.
+    /// Runs at launch, before the logins are read.
     static func signOutOfTrackingIfNeeded() {
         let manager = FileManager.default
         if manager.fileExists(atPath: marker.path) { return }
         let existing = ["library.json", "trakt-sync.json", "simkl-sync.json"].contains {
-            manager.fileExists(atPath: supportDirectory.appendingPathComponent($0).path)
+            manager.fileExists(atPath: supportDirectory.appending(path: $0).path)
         }
         let defaults = UserDefaults.standard
         let configured = ["simklScrobbling", "traktScrobbling", "traktSyncHistory"].contains {
@@ -164,7 +167,7 @@ enum FreshInstall {
 enum LibraryStorage {
     static var url: URL {
         FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("Vesper/library.json")
+            .appending(path: "Vesper/library.json")
     }
 
     static var repository: LibraryRepository { LibraryRepository(url: url) }
@@ -176,7 +179,7 @@ enum LibraryStorage {
             return try repository.load()
         }
         let legacy = url.deletingLastPathComponent().deletingLastPathComponent()
-            .appendingPathComponent("SwiftStream/library.json")
+            .appending(path: "SwiftStream/library.json")
         guard FileManager.default.fileExists(atPath: legacy.path) else { return (LibraryState(), false) }
         let state = try LibraryRepository.decode(Data(contentsOf: legacy))
         try repository.save(state)
@@ -187,7 +190,7 @@ enum LibraryStorage {
 enum WatchProgressStorage {
     static var repository: WatchProgressRepository {
         WatchProgressRepository(
-            url: LibraryStorage.url.deletingLastPathComponent().appendingPathComponent("watch-progress.json"))
+            url: LibraryStorage.url.deletingLastPathComponent().appending(path: "watch-progress.json"))
     }
 }
 
@@ -200,6 +203,7 @@ extension SecureStorage.Key where Value == String {
         Self(account: "usenetArchivePassword:" + id.uuidString)
     }
 }
+
 extension SecureStorage.Key where Value == [UsenetProvider] {
     static var usenetBackupProviders: Self { Self(account: "usenetBackupProviders") }
 }

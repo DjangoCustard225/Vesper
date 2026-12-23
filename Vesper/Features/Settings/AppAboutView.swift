@@ -2,7 +2,7 @@ import SwiftUI
 import VesperCore
 
 struct AppAboutView: View {
-    private var version: String {
+    static var version: String {
         let info = Bundle.main.infoDictionary ?? [:]
         let release = info["CFBundleShortVersionString"] as? String ?? ""
         guard let build = info["CFBundleVersion"] as? String else { return release }
@@ -11,15 +11,13 @@ struct AppAboutView: View {
 
     var body: some View {
         Form {
-            Section {
-                LabeledContent(AppIdentity.displayName, value: version)
-                LabeledContent("Designed for", value: "iOS 27")
-            }
+            SettingsIntro(
+                title: AppIdentity.displayName, text: "Version " + Self.version, symbol: "sparkles.tv")
             Section {
                 NavigationLink("Credits") { CreditsView() }
-                Link(
-                    "Stremio add-on protocol",
-                    destination: URL(
+                WebsiteLink(
+                    title: "About Stremio Add-ons",
+                    url: URL(
                         string: "https://github.com/Stremio/stremio-addon-sdk/blob/master/docs/protocol.md")!)
             }
         }.appScrollEdges().navigationTitle("About").navigationBarTitleDisplayMode(.inline)

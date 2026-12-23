@@ -4,17 +4,17 @@ import VesperCore
 /// All persisted references are relative to this sandbox, including after app updates.
 enum DownloadFiles {
     static let root = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-        .appendingPathComponent("Vesper/Downloads", isDirectory: true)
-    static let media = root.appendingPathComponent("Media", isDirectory: true)
-    static let artwork = root.appendingPathComponent("Artwork", isDirectory: true)
-    static let httpJobs = root.appendingPathComponent("HTTPJobs", isDirectory: true)
+        .appending(path: "Vesper/Downloads", directoryHint: .isDirectory)
+    static let media = root.appending(path: "Media", directoryHint: .isDirectory)
+    static let artwork = root.appending(path: "Artwork", directoryHint: .isDirectory)
+    static let httpJobs = root.appending(path: "HTTPJobs", directoryHint: .isDirectory)
     static func httpDirectory(_ id: UUID) -> URL {
-        httpJobs.appendingPathComponent(id.uuidString, isDirectory: true)
+        httpJobs.appending(path: id.uuidString, directoryHint: .isDirectory)
     }
-    static let incoming = root.appendingPathComponent("Incoming", isDirectory: true)
+    static let incoming = root.appending(path: "Incoming", directoryHint: .isDirectory)
 
     static func stagingURL(_ key: DownloadTaskKey) -> URL {
-        incoming.appendingPathComponent(key.id.uuidString + "-" + key.attempt.uuidString)
+        incoming.appending(path: key.id.uuidString + "-" + key.attempt.uuidString)
     }
 
     static func protect(_ url: URL) throws {

@@ -47,7 +47,10 @@ public enum TraktStateError: Error, LocalizedError {
 
 /// Stores only account identity, sync timestamps, and unsent edits. OAuth tokens live in Keychain.
 public struct TraktStateRepository: Sendable {
-    private struct Envelope: Codable { let version: Int; let state: TraktSyncState }
+    private struct Envelope: Codable {
+        let version: Int
+        let state: TraktSyncState
+    }
     public let url: URL
 
     public init(url: URL) { self.url = url }

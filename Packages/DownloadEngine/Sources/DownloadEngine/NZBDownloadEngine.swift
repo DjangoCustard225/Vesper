@@ -19,12 +19,14 @@
 //
 
 import Foundation
+import UsenetWire
 
 public actor NZBDownloadEngine {
     private let makeConnection: @Sendable (ServerConfig, RateLimiter?) -> any DownloadConnection
     public init() {
         makeConnection = { NNTPConnection(config: $0, rateLimiter: $1) }
     }
+
     init(makeConnection: @escaping @Sendable (ServerConfig, RateLimiter?) -> any DownloadConnection) {
         self.makeConnection = makeConnection
     }
@@ -34,10 +36,8 @@ public actor NZBDownloadEngine {
     // Per-run state (single job at a time).
     private var emit: (@Sendable (EngineEvent) -> Void)?
     private var jobID = ""
-    private var workingDir: URL?
     private var assembler: FileAssembler?
     private var checkpointStore: CheckpointStore?
-    private var filesByID: [String: FileSpec] = [:]
 
     private var downloadedBytes = 0
     private var bytesAtLastTick = 0
@@ -96,8 +96,6 @@ public actor NZBDownloadEngine {
         resetState()
         self.emit = emit
         self.jobID = job.id
-        self.workingDir = job.workingDirectory
-        self.filesByID = Dictionary(uniqueKeysWithValues: job.files.map { ($0.id, $0) })
 
         let assembler = FileAssembler(directory: job.workingDirectory)
         let checkpointStore = CheckpointStore(directory: job.workingDirectory, jobID: job.id)
@@ -112,25 +110,28 @@ public actor NZBDownloadEngine {
         missing = checkpoint.missingSegmentIDs
         for file in job.files {
             let name = finalizedNames[file.id] ?? file.filename
-            let final = job.workingDirectory.appendingPathComponent(FileAssembler.sanitized(name))
-            let part = job.workingDirectory.appendingPathComponent(FileAssembler.sanitized(file.id) + ".part")
+            let final = job.workingDirectory.appending(path: FileAssembler.sanitized(name))
+            let part = job.workingDirectory.appending(path: FileAssembler.sanitized(file.id) + ".part")
             if !FileManager.default.fileExists(atPath: final.path),
                 !FileManager.default.fileExists(atPath: part.path)
             {
                 let ids = Set(file.segments.map(\.id))
-                completed.subtract(ids); missing.subtract(ids); finalizedNames[file.id] = nil
+                completed.subtract(ids)
+                missing.subtract(ids)
+                finalizedNames[file.id] = nil
             } else if FileManager.default.fileExists(atPath: part.path), decodedSizes[file.id] == nil,
                 let first = file.segments.first
             {
                 // Old checkpoints did not persist the true decoded length. Re-read a header
                 // rather than finalizing a sparse file at its encoded, padded capacity.
-                completed.remove(first.id); missing.remove(first.id)
+                completed.remove(first.id)
+                missing.remove(first.id)
             }
         }
         for file in job.files where file.segments.contains(where: { missing.contains($0.id) }) {
-            let final = job.workingDirectory.appendingPathComponent(
-                FileAssembler.sanitized(finalizedNames[file.id] ?? file.filename))
-            let part = job.workingDirectory.appendingPathComponent(FileAssembler.sanitized(file.id) + ".part")
+            let final = job.workingDirectory.appending(
+                path: FileAssembler.sanitized(finalizedNames[file.id] ?? file.filename))
+            let part = job.workingDirectory.appending(path: FileAssembler.sanitized(file.id) + ".part")
             if FileManager.default.fileExists(atPath: final.path),
                 !FileManager.default.fileExists(atPath: part.path)
             {
@@ -138,7 +139,7 @@ public actor NZBDownloadEngine {
                     emit(
                         .finished(
                             .failed(
-                                reason: "The partial file could not be reopened. Free storage and resume.")));
+                                reason: "The partial file could not be reopened. Free storage and resume.")))
                     return
                 }
             }
@@ -284,20 +285,25 @@ public actor NZBDownloadEngine {
                             return
                         }
                         if case .authenticationFailed(let code) = error {
-                            await recordAuthFailure(code: code); return
+                            await recordAuthFailure(code: code)
+                            return
                         }
                         if case .cancelled = error { break workLoop }
                         // Transient connect failure (unreachable/refused/timeout): retry, then hand
                         // the segment back for a later attempt rather than losing it.
                         if attempts >= maxAttempts {
-                            await giveUpTransiently(item, scheduler: scheduler); break attemptLoop
+                            await giveUpTransiently(item, scheduler: scheduler)
+                            break attemptLoop
                         }
-                        try? await Task.sleep(for: backoff(attempts)); continue
+                        try? await Task.sleep(for: backoff(attempts))
+                        continue
                     } catch {
                         if attempts >= maxAttempts {
-                            await giveUpTransiently(item, scheduler: scheduler); break attemptLoop
+                            await giveUpTransiently(item, scheduler: scheduler)
+                            break attemptLoop
                         }
-                        try? await Task.sleep(for: backoff(attempts)); continue
+                        try? await Task.sleep(for: backoff(attempts))
+                        continue
                     }
                 }
                 guard let conn = connection else { continue }
@@ -308,12 +314,15 @@ public actor NZBDownloadEngine {
                         lines = try await fetchWithTimeout(conn, messageID: item.segment.messageID)
                     } catch NNTPError.articleUnavailable {
                         guard !fallbacks.isEmpty else { throw NNTPError.articleUnavailable(code: 430) }
-                        await conn.close(); await connectionClosed(); connection = nil
+                        await conn.close()
+                        await connectionClosed()
+                        connection = nil
                         var replacement: [Data]?
                         for fallback in fallbacks {
                             try Task.checkCancellation()
                             if let result = try? await fallback.article(item.segment.messageID) {
-                                replacement = result; break
+                                replacement = result
+                                break
                             }
                         }
                         try Task.checkCancellation()
@@ -332,11 +341,15 @@ public actor NZBDownloadEngine {
                         // The article's bytes are corrupt on the server — retrying the same
                         // article won't help; after exhausting attempts treat it as missing so
                         // PAR2 can repair it. Corruption is not a transient network condition.
-                        await conn.close(); await connectionClosed(); connection = nil
+                        await conn.close()
+                        await connectionClosed()
+                        connection = nil
                         if attempts >= maxAttempts {
-                            await markMissing(item, reason: "CRC mismatch"); break attemptLoop
+                            await markMissing(item, reason: "CRC mismatch")
+                            break attemptLoop
                         }
-                        try? await Task.sleep(for: backoff(attempts)); continue
+                        try? await Task.sleep(for: backoff(attempts))
+                        continue
                     }
 
                     try await rememberHeader(fileID: item.fileID, size: size, name: segment.header.name)
@@ -349,35 +362,51 @@ public actor NZBDownloadEngine {
                 } catch let error as NNTPError {
                     if case .articleUnavailable = error {
                         // Genuinely, permanently gone. Connection is still healthy — keep it.
-                        await markMissing(item, reason: "article unavailable"); break attemptLoop
+                        await markMissing(item, reason: "article unavailable")
+                        break attemptLoop
                     }
                     if case .authenticationFailed(let code) = error {
-                        await conn.close(); await connectionClosed(); connection = nil
-                        await recordAuthFailure(code: code); return
+                        await conn.close()
+                        await connectionClosed()
+                        connection = nil
+                        await recordAuthFailure(code: code)
+                        return
                     }
                     // Transient network error — drop the (possibly half-open) connection and retry.
-                    await conn.close(); await connectionClosed(); connection = nil
+                    await conn.close()
+                    await connectionClosed()
+                    connection = nil
                     if Task.isCancelled { break workLoop }
                     if attempts >= maxAttempts {
-                        await giveUpTransiently(item, scheduler: scheduler); break attemptLoop
+                        await giveUpTransiently(item, scheduler: scheduler)
+                        break attemptLoop
                     }
-                    try? await Task.sleep(for: backoff(attempts)); continue
+                    try? await Task.sleep(for: backoff(attempts))
+                    continue
                 } catch is YEncError {
                     // Malformed article body — like corruption, PAR2 territory after retries.
-                    await conn.close(); await connectionClosed(); connection = nil
+                    await conn.close()
+                    await connectionClosed()
+                    connection = nil
                     if attempts >= maxAttempts {
-                        await markMissing(item, reason: "decode error"); break attemptLoop
+                        await markMissing(item, reason: "decode error")
+                        break attemptLoop
                     }
-                    try? await Task.sleep(for: backoff(attempts)); continue
+                    try? await Task.sleep(for: backoff(attempts))
+                    continue
                 } catch {
                     // Local disk (or unknown) error — do NOT silently hole the file; treat it as a
                     // retryable failure.
-                    await conn.close(); await connectionClosed(); connection = nil
+                    await conn.close()
+                    await connectionClosed()
+                    connection = nil
                     if Task.isCancelled { break workLoop }
                     if attempts >= maxAttempts {
-                        await giveUpTransiently(item, scheduler: scheduler); break attemptLoop
+                        await giveUpTransiently(item, scheduler: scheduler)
+                        break attemptLoop
                     }
-                    try? await Task.sleep(for: backoff(attempts)); continue
+                    try? await Task.sleep(for: backoff(attempts))
+                    continue
                 }
             }
         }
@@ -395,6 +424,7 @@ public actor NZBDownloadEngine {
         decodedSizes[fileID] = size
         if let name, !name.isEmpty { finalizedNames[fileID] = FileAssembler.sanitized(name) }
     }
+
     private func markCompleted(_ item: SegmentScheduler.WorkItem, bytes: Int) async {
         guard !completed.contains(item.segment.id) else { return }
         completed.insert(item.segment.id)
@@ -462,7 +492,11 @@ public actor NZBDownloadEngine {
         }
     }
 
-    private func connectionOpened() { activeConnections += 1; authenticated = true }
+    private func connectionOpened() {
+        activeConnections += 1
+        authenticated = true
+    }
+
     private func connectionClosed() { activeConnections = max(0, activeConnections - 1) }
 
     private func emitProgressTick() {
@@ -491,13 +525,26 @@ public actor NZBDownloadEngine {
     }
 
     private func resetState() {
-        emit = nil; jobID = ""; workingDir = nil; assembler = nil; checkpointStore = nil
-        filesByID = [:]
-        downloadedBytes = 0; bytesAtLastTick = 0; smoothedBytesPerSecond = 0; activeConnections = 0;
+        emit = nil
+        jobID = ""
+        assembler = nil
+        checkpointStore = nil
+        downloadedBytes = 0
+        bytesAtLastTick = 0
+        smoothedBytesPerSecond = 0
+        activeConnections = 0
         authenticated = false
-        completed = []; missing = []; transientlyFailed = []; authFailureReason = nil
-        perFileTotal = [:]; perFileResolved = [:]; perFileMissing = [:]; finalizedFiles = []
-        finalizedNames = [:]; storageFailureReason = nil; decodedSizes = [:]
+        completed = []
+        missing = []
+        transientlyFailed = []
+        authFailureReason = nil
+        perFileTotal = [:]
+        perFileResolved = [:]
+        perFileMissing = [:]
+        finalizedFiles = []
+        finalizedNames = [:]
+        storageFailureReason = nil
+        decodedSizes = [:]
     }
 
     // MARK: - Helpers

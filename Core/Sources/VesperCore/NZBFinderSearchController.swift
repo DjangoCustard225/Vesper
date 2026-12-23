@@ -12,18 +12,34 @@ import Observation
     @ObservationIgnored private var fetch: (@MainActor (NZBSearchCursor?) async throws -> NZBSearchPage)?
     public init() {}
     public func cancel() {
-        generation = UUID(); request?.cancel(); request = nil; loading = false; fetch = nil
+        generation = UUID()
+        request?.cancel()
+        request = nil
+        loading = false
+        fetch = nil
     }
+
     public func clear(error: String? = nil) {
-        cancel(); releases = []; next = nil; fetch = nil; hasSearched = false; self.error = error
+        cancel()
+        releases = []
+        next = nil
+        fetch = nil
+        hasSearched = false
+        self.error = error
     }
+
     public func load(fetch: @escaping @MainActor (NZBSearchCursor?) async throws -> NZBSearchPage) async {
-        clear(); self.fetch = fetch; await page(nil)
+        clear()
+        self.fetch = fetch
+        await page(nil)
     }
+
     public func loadNext() async { if let next { await page(next) } }
     private func page(_ cursor: NZBSearchCursor?) async {
         guard !loading, let fetch else { return }
-        let current = generation; loading = true; error = nil
+        let current = generation
+        loading = true
+        error = nil
         var skippedPage = false
         let task = Task {
             do {
@@ -38,7 +54,10 @@ import Observation
             } catch is CancellationError {} catch {
                 if generation == current { self.error = error.localizedDescription }
             }
-            if generation == current { loading = false; request = nil }
+            if generation == current {
+                loading = false
+                request = nil
+            }
         }
         request = task
         await withTaskCancellationHandler {

@@ -1,5 +1,4 @@
 import SwiftUI
-import WidgetKit
 
 /// Artwork from the shared container, or a titled tile when it hasn't downloaded.
 struct Artwork: View {

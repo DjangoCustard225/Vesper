@@ -1,4 +1,5 @@
 import Foundation
+import UsenetWire
 
 /// Download counters for one streaming session, for diagnostics.
 public struct ArticleCacheStatistics: Sendable, Equatable {
@@ -18,7 +19,11 @@ public struct ArticleCacheStatistics: Sendable, Equatable {
 /// New articles live in memory; only when that tier is full do the least recently used ones move to
 /// disk, so most streamed bytes are never written at all.
 public actor ArticleCache {
-    struct Key: Hashable, Sendable { let file: Int; let index: Int }
+    struct Key: Hashable, Sendable {
+        let file: Int
+        let index: Int
+    }
+
     struct Entry: Sendable {
         let key: Key
         let offset: Int64
@@ -27,8 +32,11 @@ public actor ArticleCache {
         let name: String?
         let url: URL
     }
+
     private struct Pending {
-        let id: UUID; let task: Task<YEncDecodedSegment, Error>; var priority: ArticlePriority;
+        let id: UUID
+        let task: Task<YEncDecodedSegment, Error>
+        var priority: ArticlePriority
         let messageID: String
     }
     private let source: any ArticleSource
@@ -59,31 +67,41 @@ public actor ArticleCache {
             source: source, directory: directory, limit: limit, memoryLimit: memoryLimit,
             initialHedgeDelay: .seconds(4))
     }
+
     init(
         source: any ArticleSource, directory: URL, limit: Int, memoryLimit: Int, initialHedgeDelay: Duration
     ) throws {
         guard limit >= 8 * 1024 * 1024 else { throw UsenetError.storage }
         self.initialHedgeDelay = initialHedgeDelay
-        self.source = source; self.directory = directory; self.limit = limit
+        self.source = source
+        self.directory = directory
+        self.limit = limit
         self.memoryLimit = max(0, min(memoryLimit, limit))
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         try Self.protect(directory)
     }
+
     func entry(file: NZBFile, index: Int, priority: ArticlePriority) async throws -> Entry {
         guard !stopped, file.segments.indices.contains(index) else { throw UsenetError.cancelled }
         try Task.checkCancellation()
         let key = Key(file: file.id, index: index)
-        if let entry = entries[key], resident.contains(key) { touch(key); return entry }
+        if let entry = entries[key], resident.contains(key) {
+            touch(key)
+            return entry
+        }
         let item: Pending
         if var current = pending[key] {
             if priority.rawValue > current.priority.rawValue {
-                current.priority = priority; pending[key] = current; await source.promote(current.messageID)
+                current.priority = priority
+                pending[key] = current
+                await source.promote(current.messageID)
             }
             item = current
         } else {
             let id = file.segments[index].messageID, pendingID = UUID()
             let task = fetchTask(key: key, pendingID: pendingID, messageID: id, priority: priority)
-            item = Pending(id: pendingID, task: task, priority: priority, messageID: id); pending[key] = item
+            item = Pending(id: pendingID, task: task, priority: priority, messageID: id)
+            pending[key] = item
         }
         let decoded: YEncDecodedSegment
         do { decoded = try await item.task.value } catch {
@@ -94,37 +112,59 @@ public actor ArticleCache {
         defer { if pending[key]?.id == item.id { pending[key] = nil } }
         try Task.checkCancellation()
         guard !stopped else { throw UsenetError.cancelled }
-        if let existing = entries[key], resident.contains(key) { touch(key); return existing }
+        if let existing = entries[key], resident.contains(key) {
+            touch(key)
+            return existing
+        }
         guard let size = decoded.header.size, size > 0, size <= 1 << 50,
-            (file.segments.count == 1 || decoded.header.isMultipart),
+            file.segments.count == 1 || decoded.header.isMultipart,
             decoded.header.part.map({ $0 == file.segments[index].number }) ?? true,
             decoded.header.total.map({ $0 == file.segments.count }) ?? true
-        else { pending[key] = nil; throw UsenetError.corrupt }
+        else {
+            pending[key] = nil
+            throw UsenetError.corrupt
+        }
         let start = Int64(decoded.fileOffset), end = try checkedAdd(start, Int64(decoded.data.count))
-        guard end <= size else { pending[key] = nil; throw UsenetError.corrupt }
+        guard end <= size else {
+            pending[key] = nil
+            throw UsenetError.corrupt
+        }
         for existing in entries.values where existing.key.file == file.id {
-            guard existing.fileSize == size else { pending[key] = nil; throw UsenetError.corrupt }
+            guard existing.fileSize == size else {
+                pending[key] = nil
+                throw UsenetError.corrupt
+            }
             if existing.key.index < index {
                 guard existing.offset + Int64(existing.length) <= start else {
-                    pending[key] = nil; throw UsenetError.corrupt
+                    pending[key] = nil
+                    throw UsenetError.corrupt
                 }
             }
             if existing.key.index > index {
-                guard end <= existing.offset else { pending[key] = nil; throw UsenetError.corrupt }
+                guard end <= existing.offset else {
+                    pending[key] = nil
+                    throw UsenetError.corrupt
+                }
             }
         }
         guard index != 0 || start == 0, index != file.segments.count - 1 || end == size else {
-            pending[key] = nil; throw UsenetError.corrupt
+            pending[key] = nil
+            throw UsenetError.corrupt
         }
         let entry = Entry(
             key: key, offset: start, length: decoded.data.count, fileSize: Int64(size),
-            name: decoded.header.name, url: directory.appendingPathComponent("\(file.id)-\(index).article"))
-        entries[key] = entry; resident.insert(key); bytes += entry.length; pending[key] = nil; touch(key)
+            name: decoded.header.name, url: directory.appending(path: "\(file.id)-\(index).article"))
+        entries[key] = entry
+        resident.insert(key)
+        bytes += entry.length
+        pending[key] = nil
+        touch(key)
         keep(key, decoded.data)
         if !resident.contains(key) { throw UsenetError.storage }
         evict(excluding: key)
         return entry
     }
+
     /// Downloads and decodes one article off the cache actor. If playback is waiting on it and it
     /// is slow compared with recent articles, a second request races the first on another socket.
     private func fetchTask(key: Key, pendingID: UUID, messageID id: String, priority: ArticlePriority)
@@ -136,11 +176,9 @@ public actor ArticleCache {
             let (decoded, hedged) = try await withThrowingTaskGroup(of: (YEncDecodedSegment, Bool)?.self) {
                 group in
                 group.addTask {
-                    do { return (try await source.decodedArticle(id, priority: priority), false) } catch let
-                        error
-                        as UsenetError
-                        where error == .connection || error == .timeout
-                    {
+                    do {
+                        return (try await source.decodedArticle(id, priority: priority), false)
+                    } catch let error as UsenetError where error == .connection || error == .timeout {
                         try Task.checkCancellation()
                         try await Task.sleep(for: .milliseconds(150))
                         return (try await source.decodedArticle(id, priority: priority), false)
@@ -169,17 +207,24 @@ public actor ArticleCache {
             return decoded
         }
     }
+
     private var hedgeDelay: Duration {
         guard fetchSamples >= 4 else { return initialHedgeDelay }
         return min(.seconds(8), max(.milliseconds(1500), stats.averageFetch * 3))
     }
+
     private func demanded(_ key: Key, _ id: UUID) -> Bool {
         pending[key]?.id == id && pending[key]?.priority == .playback
     }
+
     private func noteHedge() { stats.hedges += 1 }
     private func record(_ duration: Duration, bytes count: Int, hedged: Bool) {
-        stats.articles += 1; stats.bytes += count
-        if hedged { stats.hedgeWins += 1; return }
+        stats.articles += 1
+        stats.bytes += count
+        if hedged {
+            stats.hedgeWins += 1
+            return
+        }
         // A won hedge measures the slow path badly, so only first-request times feed the average.
         fetchSamples += 1
         stats.averageFetch =
@@ -203,9 +248,14 @@ public actor ArticleCache {
             throw (error as? UsenetError) ?? UsenetError.storage
         }
     }
+
     func cancelPrefetch() {
-        for (key, item) in pending where item.priority == .prefetch { item.task.cancel(); pending[key] = nil }
+        for (key, item) in pending where item.priority == .prefetch {
+            item.task.cancel()
+            pending[key] = nil
+        }
     }
+
     func prefetch(file: NZBFile, indices: Range<Int>) {
         for index in indices where file.segments.indices.contains(index) {
             let key = Key(file: file.id, index: index)
@@ -213,14 +263,27 @@ public actor ArticleCache {
             Task { _ = try? await self.entry(file: file, index: index, priority: .prefetch) }
         }
     }
-    public var storedBytes: Int { bytes }
+    var storedBytes: Int { bytes }
     public func stop() async {
-        stopped = true; pending.values.forEach { $0.task.cancel() }; pending = [:]
+        stopped = true
+        for request in pending.values { request.task.cancel() }
+        pending = [:]
         await source.stop()
         try? FileManager.default.removeItem(at: directory)
-        resident = []; entries = [:]; lastUse = [:]; memory = [:]; memoryBytes = 0; onDisk = []; bytes = 0
+        resident = []
+        entries = [:]
+        lastUse = [:]
+        memory = [:]
+        memoryBytes = 0
+        onDisk = []
+        bytes = 0
     }
-    private func touch(_ key: Key) { clock &+= 1; lastUse[key] = clock }
+
+    private func touch(_ key: Key) {
+        clock &+= 1
+        lastUse[key] = clock
+    }
+
     /// Holds an article's bytes in memory, moving the least recently used ones to disk when full.
     private func keep(_ key: Key, _ data: Data) {
         if let previous = memory.updateValue(data, forKey: key) { memoryBytes -= previous.count }
@@ -232,6 +295,7 @@ public actor ArticleCache {
         }
         if memoryBytes > memoryLimit { spill(key) }
     }
+
     private func recency(_ key: Key) -> UInt64 { lastUse[key] ?? 0 }
     private func spill(_ key: Key) {
         guard let data = memory.removeValue(forKey: key) else { return }
@@ -239,18 +303,22 @@ public actor ArticleCache {
         guard !onDisk.contains(key), let entry = entries[key], resident.contains(key) else { return }
         do {
             try data.write(to: entry.url, options: Self.writeOptions)
-            onDisk.insert(key); stats.spilled += 1
+            onDisk.insert(key)
+            stats.spilled += 1
         } catch {
             drop(key)
         }
     }
+
     /// Forgets an article entirely; it is downloaded again if needed.
     private func drop(_ key: Key) {
         guard let entry = entries[key], resident.remove(key) != nil else { return }
-        bytes -= entry.length; lastUse[key] = nil
+        bytes -= entry.length
+        lastUse[key] = nil
         if let data = memory.removeValue(forKey: key) { memoryBytes -= data.count }
         if onDisk.remove(key) != nil { try? FileManager.default.removeItem(at: entry.url) }
     }
+
     private func evict(excluding key: Key) {
         while bytes > limit,
             let candidate = lastUse.filter({
@@ -271,7 +339,9 @@ public actor ArticleCache {
         try FileManager.default.setAttributes(
             [.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication], ofItemAtPath: url.path)
         #endif
-        var copy = url; var values = URLResourceValues(); values.isExcludedFromBackup = true;
+        var copy = url
+        var values = URLResourceValues()
+        values.isExcludedFromBackup = true
         try copy.setResourceValues(values)
     }
 }
@@ -285,21 +355,29 @@ public actor NZBFileReader: ByteResource {
     let file: NZBFile
     private let cache: ArticleCache
     private var lastEnd: Int64?
-    public init(file: NZBFile, cache: ArticleCache) { self.file = file; self.cache = cache }
+    public init(file: NZBFile, cache: ArticleCache) {
+        self.file = file
+        self.cache = cache
+    }
+
     public func size() async throws -> Int64 {
         try await cache.entry(file: file, index: 0, priority: .playback).fileSize
     }
+
     public func authoritativeName() async throws -> String {
         let name = try await cache.entry(file: file, index: 0, priority: .playback).name
         if let name, !(name as NSString).pathExtension.isEmpty { return (name as NSString).lastPathComponent }
         return file.name
     }
+
     public func verifyTail() async throws {
         _ = try await cache.entry(file: file, index: file.segments.count - 1, priority: .playback)
     }
+
     public func read(offset: Int64, count: Int, priority: ArticlePriority = .playback) async throws -> Data {
         try await read(offset: offset, count: count, priority: priority, readAhead: Self.readAheadBytes)
     }
+
     /// Reads bytes and, for playback, keeps `readAhead` bytes beyond them downloading.
     public func read(offset: Int64, count: Int, priority: ArticlePriority, readAhead: Int) async throws
         -> Data
@@ -311,7 +389,8 @@ public actor NZBFileReader: ByteResource {
         if priority == .playback, let lastEnd, abs(offset - lastEnd) > 4 * 1024 * 1024 {
             await cache.cancelPrefetch()
         }
-        var result = Data(); result.reserveCapacity(count)
+        var result = Data()
+        result.reserveCapacity(count)
         var position = offset
         let requested = min(Int64(count), length - offset)
         while result.count < requested {
@@ -321,7 +400,8 @@ public actor NZBFileReader: ByteResource {
             let local = Int(position - entry.offset),
                 amount = min(data.count - local, Int(requested) - result.count)
             guard local >= 0, amount > 0, local + amount <= data.count else { throw UsenetError.corrupt }
-            result.append(data.subdata(in: local..<(local + amount))); position += Int64(amount)
+            result.append(data.subdata(in: local..<(local + amount)))
+            position += Int64(amount)
             if priority == .playback, count >= 64 * 1024 {
                 // The session sizes this to about 30 seconds of the video's bitrate (64 MiB until
                 // it is known), so a large connection pool stays busy and one slow article never
@@ -331,7 +411,8 @@ public actor NZBFileReader: ByteResource {
                     file: file, indices: (index + 1)..<min(file.segments.count, index + 1 + ahead))
             }
         }
-        if priority == .playback { lastEnd = position }; return result
+        if priority == .playback { lastEnd = position }
+        return result
     }
     static let readAheadBytes = 64 * 1024 * 1024
     static let readAheadArticles = 512

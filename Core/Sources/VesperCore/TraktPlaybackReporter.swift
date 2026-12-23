@@ -44,7 +44,10 @@ public struct TraktPlaybackReporter: Sendable {
             sessionID = UUID()
         }
         lastProgress = min(100, max(0, sample.elapsed / sample.duration * 100))
-        if sample.ended { lastProgress = 100; return finish() }
+        if sample.ended {
+            lastProgress = 100
+            return finish()
+        }
         guard !sample.buffering, sample.elapsed >= 5 else { return nil }
         let action: TraktScrobbleAction = sample.playing ? .start : .pause
         guard action != lastAction, sample.playing || lastAction != nil else { return nil }
@@ -150,7 +153,14 @@ public struct TraktPlaybackReporter: Sendable {
     private func retryDelay(_ error: Error, attempt: Int) -> TimeInterval? {
         guard attempt < maximumAttempts else { return nil }
         if case TraktError.rateLimited(let seconds) = error { return max(1, seconds) }
-        if case TraktError.http(let status) = error {
+        // SIMKL handles one update at a time, holding the account for up to twenty seconds.
+        if case SimklError.rateLimited = error { return max(20, baseDelay) }
+        let status: Int? =
+            switch error {
+            case TraktError.http(let status), SimklError.rejected(let status): status
+            default: nil
+            }
+        if let status {
             guard [408, 500, 502, 503, 504].contains(status) else { return nil }
         } else if let error = error as? URLError {
             guard

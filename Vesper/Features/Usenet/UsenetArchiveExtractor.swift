@@ -70,19 +70,24 @@ enum UsenetArchiveExtractor {
                     do {
                         try archive.extract(entry) { data, extraction in
                             if Task.isCancelled {
-                                writeError = CancellationError(); extraction.cancel(); return
+                                writeError = CancellationError()
+                                extraction.cancel()
+                                return
                             }
                             guard writeError == nil else { return }
                             written += UInt64(data.count)
                             if let limit = entry.knownSize, written > limit {
-                                writeError = ExtractionError.largerThanDeclared; extraction.cancel(); return
+                                writeError = ExtractionError.largerThanDeclared
+                                extraction.cancel()
+                                return
                             }
                             progress(
                                 (Double(archiveIndex) + (Double(entryIndex) + extraction.fractionCompleted)
                                     / Double(max(1, entries.count)))
                                     / Double(archives.count))
                             do { try handle.write(contentsOf: data) } catch {
-                                writeError = error; extraction.cancel()
+                                writeError = error
+                                extraction.cancel()
                             }
                         }
                     } catch {

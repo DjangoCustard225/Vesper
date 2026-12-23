@@ -10,9 +10,17 @@ final class SimklStore {
     private(set) var needsReconnect = false
     private(set) var deviceCode: SimklDeviceCode?
     var error: String?
+    private(set) var scrobbleError: String?
     var scrobbling: Bool {
-        didSet { UserDefaults.standard.set(scrobbling, forKey: "simklScrobbling") }
+        didSet {
+            UserDefaults.standard.set(scrobbling, forKey: "simklScrobbling")
+            if !scrobbling {
+                scrobbleDelivery.cancel()
+                scrobbleError = nil
+            }
+        }
     }
+
     var syncWatched: Bool {
         didSet { UserDefaults.standard.set(syncWatched, forKey: "simklSyncWatched") }
     }
@@ -21,16 +29,15 @@ final class SimklStore {
     @ObservationIgnored private var stateWork: Task<Void, Error>?
     private(set) var stateLoaded = false
     @ObservationIgnored private var revision = UUID()
-    @ObservationIgnored private var delivery: Task<Void, Never>?
+    @ObservationIgnored private let scrobbleDelivery = TraktScrobbleDelivery()
 
-    init() {
-        FreshInstall.signOutOfTrackingIfNeeded()
+    init(keychain: SecureStorage.Snapshot) {
         scrobbling = UserDefaults.standard.object(forKey: "simklScrobbling") as? Bool ?? true
         syncWatched = UserDefaults.standard.object(forKey: "simklSyncWatched") as? Bool ?? true
         var tokens: SimklTokens?
-        do { tokens = try SecureStorage.load(.simklTokens) } catch { tokensUnreadable = true }
+        do { tokens = try keychain.load(.simklTokens) } catch { tokensUnreadable = true }
         isConnected = tokens != nil
-        let url = LibraryStorage.url.deletingLastPathComponent().appendingPathComponent("simkl-sync.json")
+        let url = LibraryStorage.url.deletingLastPathComponent().appending(path: "simkl-sync.json")
         storage = SimklSyncStorage(repository: SimklSyncRepository(url: url))
         client = SimklClient(tokens: tokens) { value in
             if let value {
@@ -48,6 +55,7 @@ final class SimklStore {
     @ObservationIgnored private var checkedAccount = false
     @ObservationIgnored private var syncTask: Task<Void, Never>?
     @ObservationIgnored private var authorizationTask: Task<Void, Never>?
+    @ObservationIgnored private var authorizationID: UUID?
     @ObservationIgnored private var retryTask: Task<Void, Never>?
     @ObservationIgnored private var nextSync = Date.distantPast
     /// Keychain couldn't be read at launch, as before the first unlock; it's read again later.
@@ -55,7 +63,13 @@ final class SimklStore {
     @ObservationIgnored private var lastVerified = Date.distantPast
     var enabled: Bool { TrackingService.current == .simkl }
 
-    func suspendSync() { retryTask?.cancel(); syncTask?.cancel() }
+    func suspendSync() {
+        // A sync that was cut short, or a retry still to come, is made on return instead.
+        if retryTask != nil || syncTask != nil { nextSync = .distantPast }
+        retryTask?.cancel()
+        retryTask = nil
+        syncTask?.cancel()
+    }
 
     /// Reads the sign-in again if Keychain was locked when Vesper started.
     private func reloadTokensIfNeeded() async {
@@ -63,6 +77,11 @@ final class SimklStore {
         let tokens: SimklTokens?
         do { tokens = try SecureStorage.load(.simklTokens) } catch { return }
         tokensUnreadable = false
+        if !writable {
+            // The saved sync information couldn't be read either; the next use reads it again.
+            writable = true
+            error = nil
+        }
         guard let tokens, !isConnected else { return }
         await client.adopt(tokens)
         isConnected = true
@@ -78,9 +97,10 @@ final class SimklStore {
         }
         let current = revision
         do {
-            _ = try await client.accountID()
+            let account = try await client.account()
             guard revision == current else { return }
             lastVerified = Date()
+            keepName(of: account)
             if needsReconnect {
                 needsReconnect = false
                 error = nil
@@ -90,6 +110,12 @@ final class SimklStore {
             lastVerified = Date()
             markNeedsReconnect()
         } catch {}
+    }
+
+    /// Remembers the account's name for Settings. The account itself is settled by the next sync.
+    private func keepName(of account: SimklAccount) {
+        guard account.name != state.accountName || !stateLoaded else { return }
+        _ = updateState { $0.accountName = account.name }
     }
 
     private func markNeedsReconnect() {
@@ -103,7 +129,8 @@ final class SimklStore {
         revision = UUID()
         retryTask?.cancel()
         syncTask?.cancel()
-        delivery?.cancel()
+        scrobbleDelivery.cancel()
+        scrobbleError = nil
     }
 
     /// Settings can read saved sync information without activating the service or contacting SIMKL.
@@ -126,7 +153,10 @@ final class SimklStore {
             guard self.writable else { throw SimklError.response }
             if !self.stateLoaded {
                 let loaded: SimklSyncState
-                do { loaded = try await self.storage.load() } catch { self.writable = false; throw error }
+                do { loaded = try await self.storage.load() } catch {
+                    self.writable = false
+                    throw error
+                }
                 guard self.revision == current else { throw CancellationError() }
                 self.state = loaded
                 self.stateLoaded = true
@@ -144,23 +174,31 @@ final class SimklStore {
 
     func synchronize(history: WatchProgressController, force: Bool = false) async {
         await reloadTokensIfNeeded()
+        let current = revision
+        while let running = syncTask {
+            await running.value
+            // One cancelled as Vesper left the screen may still be winding down on return. One cancelled
+            // by disconnecting or changing service isn't started again.
+            guard running.isCancelled, revision == current else { return }
+        }
         guard enabled, isConnected, !needsReconnect, writable, syncWatched, force || Date() >= nextSync
         else { return }
-        if let syncTask { await syncTask.value; return }
-        let current = revision
         let task = Task { [self] in
             isSyncing = true
-            defer { isSyncing = false; syncTask = nil }
+            defer {
+                isSyncing = false
+                syncTask = nil
+            }
             do {
-                await delivery?.value
                 try await updateState().value
                 try Task.checkCancellation()
                 if !checkedAccount {
-                    let id = try await client.accountID()
+                    let account = try await client.account()
                     guard revision == current, enabled else { return }
                     try await updateState { proposed in
-                        if let old = proposed.accountID, old != id { proposed = SimklSyncState() }
-                        proposed.accountID = id
+                        if let old = proposed.accountID, old != account.id { proposed = SimklSyncState() }
+                        proposed.accountID = account.id
+                        proposed.accountName = account.name
                     }.value
                     guard revision == current, enabled else { return }
                     checkedAccount = true
@@ -184,6 +222,7 @@ final class SimklStore {
                 }.value
                 guard enabled, syncWatched, revision == current else { return }
                 nextSync = Date().addingTimeInterval(60)
+                retryTask = nil
                 error = unmatched ? SimklError.unidentified.localizedDescription : nil
             } catch is CancellationError {} catch SimklError.reconnect {
                 // Retrying can't fix a rejected sign-in; it waits for the user to sign in again.
@@ -195,7 +234,10 @@ final class SimklStore {
                 nextSync = Date().addingTimeInterval(60)
                 retryTask?.cancel()
                 retryTask = Task { [weak self] in
-                    do { try await Task.sleep(for: .seconds(60)); try Task.checkCancellation() } catch {
+                    do {
+                        try await Task.sleep(for: .seconds(60))
+                        try Task.checkCancellation()
+                    } catch {
                         return
                     }
                     guard let self, self.enabled, self.revision == current else { return }
@@ -230,10 +272,21 @@ final class SimklStore {
     }
 
     func startAuthorization() {
-        guard authorizationTask == nil, !isConnected || needsReconnect, writable else { return }
+        guard writable else {
+            error = SimklError.response.localizedDescription
+            return
+        }
+        guard !isConnected || needsReconnect else { return }
+        let previous = authorizationTask
+        guard previous == nil || previous?.isCancelled == true else { return }
+        let id = UUID()
+        authorizationID = id
+        error = nil
         authorizationTask = Task {
-            await authorize()
-            authorizationTask = nil
+            // A sheet reopened straight after closing waits for the attempt it cancelled.
+            await previous?.value
+            if !Task.isCancelled { await authorize() }
+            if authorizationID == id { authorizationTask = nil }
         }
     }
 
@@ -246,7 +299,10 @@ final class SimklStore {
         let current = revision
         isAuthorizing = true
         error = nil
-        defer { isAuthorizing = false; deviceCode = nil }
+        defer {
+            isAuthorizing = false
+            deviceCode = nil
+        }
         do {
             if isConnected {
                 // Signing in again replaces the rejected sign-in.
@@ -265,16 +321,28 @@ final class SimklStore {
             isConnected = true
             needsReconnect = false
             lastVerified = Date()
+            if let account = try? await client.account(), revision == current { keepName(of: account) }
         } catch is CancellationError {} catch { self.error = error.localizedDescription }
+    }
+
+    /// Gives up on sending a change.
+    func discard(_ id: UUID) {
+        let work = updateState { $0.pending.removeAll { $0.id == id } }
+        Task {
+            do { try await work.value } catch is CancellationError {} catch {
+                self.error = error.localizedDescription
+            }
+        }
     }
 
     func disconnect() async {
         cancelAuthorization()
         revision = UUID()
-        retryTask?.cancel(); retryTask = nil
+        retryTask?.cancel()
+        retryTask = nil
         syncTask?.cancel()
-        delivery?.cancel()
-        delivery = nil
+        scrobbleDelivery.cancel()
+        scrobbleError = nil
         await syncTask?.value
         syncTask = nil
         do {
@@ -291,45 +359,52 @@ final class SimklStore {
     func receive(
         _ event: TraktScrobbleEvent, media: MediaItem, videoID: String, history: WatchProgressController
     ) {
-        guard enabled, isConnected, !needsReconnect, scrobbling else { return }
-        if event.action == .stop, event.progress >= 80 {
-            setWatched(true, media: media, videoID: media.type == "series" ? videoID : nil)
+        guard enabled, isConnected, !needsReconnect, scrobbling, WatchProgress.supports(media) else { return }
+        let current = revision
+        let completed = event.action == .stop && event.progress >= 80
+        if completed {
+            // Kept until SIMKL has it, so a finished title still arrives if every try here fails.
+            queueWatched(
+                TraktHistoryChange(
+                    id: event.sessionID, media: media, videoID: media.type == "series" ? videoID : nil,
+                    action: .watched))
         }
-        enqueue {
-            guard self.scrobbling else { return }
+        scrobbleDelivery.submit(event) { [weak self] in
+            guard let self, self.revision == current, self.enabled, self.isConnected, self.scrobbling,
+                !self.needsReconnect
+            else { throw CancellationError() }
             try await self.client.scrobble(event, media: media, videoID: videoID)
+        } succeeded: { [weak self] in
+            guard let self, self.revision == current else { return }
+            self.scrobbleError = nil
+            // The scrobble itself marked the title watched.
+            if completed { self.discard(event.sessionID) }
             if event.action == .stop { Task { await self.synchronize(history: history, force: true) } }
-        }
-    }
-
-    func setWatched(_ watched: Bool, media: MediaItem, videoID: String?) {
-        guard enabled, isConnected, syncWatched else { return }
-        let work = updateState { proposed in
-            try proposed.enqueue(
-                TraktHistoryChange(media: media, videoID: videoID, action: watched ? .watched : .unwatched))
-        }
-        Task {
-            do { try await work.value } catch is CancellationError {} catch {
-                self.error = error.localizedDescription
+        } failed: { [weak self] failure in
+            guard let self, self.revision == current else { return }
+            if case SimklError.reconnect = failure {
+                self.markNeedsReconnect()
+            } else {
+                self.scrobbleError = failure.localizedDescription
+                // A finished title can also go with the watch history.
+                if completed { Task { await self.synchronize(history: history, force: true) } }
             }
         }
     }
 
-    private func enqueue(_ send: @escaping @MainActor () async throws -> Void) {
-        let previous = delivery
-        let current = revision
-        delivery = Task {
-            await previous?.value
-            guard !Task.isCancelled, revision == current, isConnected, enabled else { return }
-            do {
-                try await send()
-                guard revision == current else { return }
-                error = nil
-            } catch is CancellationError {} catch SimklError.reconnect {
-                guard revision == current else { return }
-                markNeedsReconnect()
-            } catch {
-                guard revision == current else { return }
+    /// Waits until every playback update has been sent or given up on.
+    func flushScrobbles() async { await scrobbleDelivery.flush() }
+
+    func setWatched(_ watched: Bool, media: MediaItem, videoID: String?) {
+        queueWatched(
+            TraktHistoryChange(media: media, videoID: videoID, action: watched ? .watched : .unwatched))
+    }
+
+    private func queueWatched(_ change: TraktHistoryChange) {
+        guard enabled, isConnected, syncWatched else { return }
+        let work = updateState { try $0.enqueue(change) }
+        Task {
+            do { try await work.value } catch is CancellationError {} catch {
                 self.error = error.localizedDescription
             }
         }

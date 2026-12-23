@@ -1,4 +1,5 @@
 import Foundation
+
 #if canImport(FoundationNetworking)
 import FoundationNetworking
 #endif
@@ -15,22 +16,29 @@ public actor NZBFinderClient {
     private var generation = UUID()
     public init(session: URLSession? = nil) {
         ownsSession = session == nil
-        if let session {
-            self.session = session
-        } else {
-            let config = URLSessionConfiguration.ephemeral
-            config.httpCookieStorage = nil; config.urlCache = nil; config.httpMaximumConnectionsPerHost = 2
-            self.session = URLSession(
-                configuration: config, delegate: NZBFinderRedirectGuard(), delegateQueue: nil)
-        }
+        self.session =
+            session ?? .service(connectionsPerHost: 2, redirects: RedirectGuard(allows: Self.permits))
         transport = HTTPTransport(
             session: self.session, policy: RetryPolicy(attempts: 1, budget: 25), requestTimeout: 20)
     }
+
     deinit { if ownsSession { session.invalidateAndCancel() } }
-    public func invalidate() async {
-        generation = UUID(); cache.removeAll(); capsCache.removeAll()
-        await pages.cancelAll(); await capRequests.cancelAll()
+
+    /// Whether a redirect, which carries the key, stays on NZBFinder itself.
+    static func permits(_ url: URL) -> Bool {
+        guard let parts = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return false }
+        return parts.scheme == "https" && parts.host?.lowercased() == "nzbfinder.ws"
+            && (parts.port == nil || parts.port == 443) && parts.user == nil && parts.password == nil
     }
+
+    public func invalidate() async {
+        generation = UUID()
+        cache.removeAll()
+        capsCache.removeAll()
+        await pages.cancelAll()
+        await capRequests.cancelAll()
+    }
+
     public func verify(apiKey: String) async throws {
         _ = try await capabilities(apiKey)
         let data = try await fetch(
@@ -42,6 +50,7 @@ public actor NZBFinderClient {
             guard try NewznabDocument.parse(data).root == "rss" else { throw NZBFinderError.invalidResponse }
         } catch { throw noted(error, apiKey: apiKey) }
     }
+
     public func search(
         _ context: NZBSearchContext, apiKey: String, cursor: NZBSearchCursor? = nil, refresh: Bool = false
     )
@@ -58,12 +67,12 @@ public actor NZBFinderClient {
                 throw await noted(error, apiKey: apiKey)
             }
         }
-        try Task.checkCancellation(); guard generation == current else { throw CancellationError() }
-        cache.insert(result, for: key); return result
+        try Task.checkCancellation()
+        guard generation == current else { throw CancellationError() }
+        cache.insert(result, for: key)
+        return result
     }
-    public func nzb(_ release: NZBRelease, apiKey: String) async throws -> Data {
-        try await download(release, apiKey: apiKey).data
-    }
+
     public func download(_ release: NZBRelease, apiKey: String) async throws -> NZBDownload {
         guard !release.id.isEmpty, release.id.utf8.count <= 256,
             release.id.unicodeScalars.allSatisfy({
@@ -80,9 +89,11 @@ public actor NZBFinderClient {
                 throw NZBFinderError.invalidResponse
             }
         } catch { throw noted(error, apiKey: apiKey) }
-        try Task.checkCancellation(); guard generation == current else { throw CancellationError() };
+        try Task.checkCancellation()
+        guard generation == current else { throw CancellationError() }
         return NZBDownload(data: data, password: result.1.value(forHTTPHeaderField: "x-dnzb-password"))
     }
+
     private func performSearch(_ context: NZBSearchContext, apiKey: String, cursor: NZBSearchCursor?)
         async throws -> NZBSearchPage
     {
@@ -101,7 +112,8 @@ public actor NZBFinderClient {
             let result = try NewznabDocument.parse(data)
             guard result.root == "rss", result.offset == nil || result.offset == offset else {
                 throw NZBFinderError.invalidResponse
-            }; return result
+            }
+            return result
         }
         var document = try await page(query)
         func matches(_ document: NewznabDocument, titleSearch: Bool) -> [NZBRelease] {
@@ -113,7 +125,9 @@ public actor NZBFinderClient {
         if cursor == nil, releases.isEmpty, !titleSearch,
             let fallback = try? caps.query(context, titleOnly: true)
         {
-            query = fallback; titleSearch = true; document = try await page(query)
+            query = fallback
+            titleSearch = true
+            document = try await page(query)
             releases = matches(document, titleSearch: true)
         }
         let (nextOffset, overflow) = offset.addingReportingOverflow(document.items.count)
@@ -124,6 +138,7 @@ public actor NZBFinderClient {
             releases: releases,
             next: more ? NZBSearchCursor(offset: nextOffset, titleSearch: titleSearch) : nil)
     }
+
     private func capabilities(_ apiKey: String) async throws -> NewznabCapabilities {
         let key = try credential(apiKey)
         if let value = capsCache.value(for: key) { return value }
@@ -140,18 +155,22 @@ public actor NZBFinderClient {
                 return document.capabilities
             } catch { throw await noted(error, apiKey: apiKey) }
         }
-        guard generation == current else { throw CancellationError() }; capsCache.insert(result, for: key);
+        guard generation == current else { throw CancellationError() }
+        capsCache.insert(result, for: key)
         return result
     }
+
     private func credential(_ apiKey: String) throws -> String {
         guard !apiKey.isEmpty, apiKey.utf8.count <= 1024,
             !apiKey.contains(where: { $0.isWhitespace || $0.isNewline })
         else { throw NZBFinderError.missingKey }
         return ResponseCache.fingerprint(apiKey)
     }
+
     private func available(_ key: String) throws {
         if let until = cooldown[key], until > Date() { throw NZBFinderError.rateLimited }
     }
+
     private func noted(_ error: Error, apiKey: String) -> Error {
         if error is CancellationError || (error as? URLError)?.code == .cancelled {
             return CancellationError()
@@ -163,13 +182,16 @@ public actor NZBFinderClient {
         if (error as? URLError)?.code == .dataLengthExceedsMaximum { return NZBFinderError.invalidResponse }
         return (error as? NZBFinderError) ?? NZBFinderError.unavailable
     }
+
     private func fetch(_ parameters: [URLQueryItem], apiKey: String, limit: Int) async throws -> Data {
         try await response(parameters, apiKey: apiKey, limit: limit).0
     }
+
     private func response(_ parameters: [URLQueryItem], apiKey: String, limit: Int) async throws -> (
         Data, HTTPURLResponse
     ) {
-        let key = try credential(apiKey); try available(key)
+        let key = try credential(apiKey)
+        try available(key)
         var parts = URLComponents(string: "https://nzbfinder.ws/api")!
         parts.queryItems =
             parameters + [URLQueryItem(name: "apikey", value: apiKey), URLQueryItem(name: "o", value: "xml")]
@@ -191,28 +213,12 @@ public actor NZBFinderClient {
                     _ = try NewznabDocument.parse(data)
                 }
                 switch response.statusCode {
-                case 401: throw NZBFinderError.unauthorized;
-                case 404: throw NZBFinderError.missingRelease;
+                case 401: throw NZBFinderError.unauthorized
+                case 404: throw NZBFinderError.missingRelease
                 default: throw NZBFinderError.unavailable
                 }
             }
             return (data, response)
         } catch { throw noted(error, apiKey: apiKey) }
-    }
-}
-
-final class NZBFinderRedirectGuard: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
-    static func permits(_ url: URL?) -> Bool {
-        guard let url, let parts = URLComponents(url: url, resolvingAgainstBaseURL: false) else {
-            return false
-        }
-        return parts.scheme == "https" && parts.host?.lowercased() == "nzbfinder.ws"
-            && (parts.port == nil || parts.port == 443) && parts.user == nil && parts.password == nil
-    }
-    func urlSession(
-        _ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
-        newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void
-    ) {
-        completionHandler(Self.permits(request.url) ? request : nil)
     }
 }

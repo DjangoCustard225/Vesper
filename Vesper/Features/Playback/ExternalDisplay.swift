@@ -42,7 +42,12 @@ import UIKit
     }
 
     private func present(_ controller: AetherPlaybackController) {
-        guard let scene, window == nil else { return }
+        if let surface {
+            // Opened again after failing: the window is still up, and only needs the new picture.
+            controller.attachExternal(surface)
+            return
+        }
+        guard let scene else { return }
         let surface = AetherPlayerView(frame: .zero)
         let window = UIWindow(windowScene: scene)
         let host = UIHostingController(

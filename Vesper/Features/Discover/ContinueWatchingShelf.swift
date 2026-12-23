@@ -25,6 +25,7 @@ struct ContinueWatchingShelf: View {
             LazyHStack(spacing: 14) {
                 ForEach(records, id: \.media.key) { record in
                     ContinueWatchingCard(record: record) { detail = $0 }
+                        .shelfScrollMotion()
                         .onGeometryChange(for: CGFloat.self) {
                             $0.size.width
                         } action: {
@@ -53,7 +54,6 @@ private struct ContinueWatchingCard: View {
     @Environment(AppStore.self) private var store
     let record: WatchRecord
     let viewDetails: (MediaItem) -> Void
-    @Namespace private var zoom
 
     private var media: MediaItem { record.media }
 
@@ -71,10 +71,8 @@ private struct ContinueWatchingCard: View {
     var body: some View {
         NavigationLink {
             DetailView(item: media, startPlayback: true, resumeRecord: record)
-                .zoomTransition(from: "card", in: zoom)
         } label: {
             HomePlaybackCard(item: media, subtitle: playbackLabel, progress: progress)
-                .zoomSource("card", in: zoom)
         }
         .buttonStyle(.plain).hoverEffect(.lift)
         .accessibilityLabel("Resume \(media.name)")
@@ -82,7 +80,7 @@ private struct ContinueWatchingCard: View {
         .overlay(alignment: .bottomTrailing) {
             PlaybackCardOptions(name: media.name) {
                 NavigationLink {
-                    DetailView(item: media).zoomTransition(from: "card", in: zoom)
+                    DetailView(item: media)
                 } label: {
                     Label("View Details", systemImage: "info.circle")
                 }

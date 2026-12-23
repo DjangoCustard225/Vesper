@@ -16,7 +16,6 @@ public struct HomeCatalogPresentation: Sendable {
     public let availableCatalogs: [HomeCatalog]
     public let rows: [HomeCatalogRow]
     public let prefetchRows: [ArtworkPrefetchWindow.Row]
-    public let heroCatalogs: [HeroCatalog]
     public let heroItems: [MediaItem]
 
     public init(
@@ -75,16 +74,14 @@ public struct HomeCatalogPresentation: Sendable {
                     isLoading: isLoading && members.contains { !settledCatalogIDs.contains($0) },
                     isUnavailable: members.isEmpty))
         }
-        heroCatalogs = projected.map {
-            HeroCatalog(
-                id: $0.id, title: $0.catalog.providerName + " · " + $0.title,
-                items: Array($0.items.prefix(Self.shelfLength)))
-        }
         let visible = projected.filter { preferences.isVisible($0.catalog) }
         let visibleIDs = Set(visible.map(\.id))
         heroItems = HeroCatalogSelection.items(
             preferredID: heroID,
-            catalogs: heroCatalogs.filter { visibleIDs.contains($0.id) || $0.id == heroID })
+            catalogs: projected.filter { visibleIDs.contains($0.id) || $0.id == heroID }.map {
+                HeroCatalog(
+                    id: $0.id, items: Array($0.items.prefix(Self.shelfLength)), isLoading: $0.isLoading)
+            })
         rows = Self.distinct(visible, after: heroItems)
         prefetchRows = rows.map { .init(id: $0.id, items: $0.items) }
     }

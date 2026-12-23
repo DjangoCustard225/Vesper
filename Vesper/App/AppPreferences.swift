@@ -7,51 +7,99 @@ struct PlayerGesturePreferences: Codable, Equatable {
     var volumeSwipe = true
 }
 
+/// The audio and subtitle languages the built-in player picks when a video opens, as language codes.
+/// Empty leaves the audio as the file has it, and subtitles off.
+enum PlaybackLanguagePreferences {
+    static let audioKey = "preferredAudioLanguage"
+    static let subtitlesKey = "preferredSubtitleLanguage"
+
+    static var audio: String? { value(audioKey) }
+    static var subtitles: String? { value(subtitlesKey) }
+
+    private static func value(_ key: String) -> String? {
+        UserDefaults.standard.string(forKey: key).flatMap { $0.isEmpty ? nil : $0 }
+    }
+}
+
 enum AppPreferenceStorage {
-    static func preferredPlayer(in defaults: UserDefaults = .standard) -> VideoPlayer {
+    private static var defaults: UserDefaults { .standard }
+
+    static func preferredPlayer() -> VideoPlayer {
         VideoPlayer.preferred(storedValue: defaults.string(forKey: "preferredPlayer"))
     }
 
-    static func save(_ player: VideoPlayer, in defaults: UserDefaults = .standard) {
+    static func save(_ player: VideoPlayer) {
         defaults.set(player.rawValue, forKey: "preferredPlayer")
     }
 
-    static func showAllExternalPlayers(in defaults: UserDefaults = .standard) -> Bool {
+    static func showAllExternalPlayers() -> Bool {
         defaults.bool(forKey: "showAllExternalPlayers")
     }
 
-    static func saveShowAllExternalPlayers(_ visible: Bool, in defaults: UserDefaults = .standard) {
+    static func saveShowAllExternalPlayers(_ visible: Bool) {
         defaults.set(visible, forKey: "showAllExternalPlayers")
     }
 
-    static func showSkipIntro(in defaults: UserDefaults = .standard) -> Bool {
+    static func showSkipIntro() -> Bool {
         defaults.object(forKey: "showSkipIntro") as? Bool ?? true
     }
 
-    static func saveShowSkipIntro(_ visible: Bool, in defaults: UserDefaults = .standard) {
+    static func saveShowSkipIntro(_ visible: Bool) {
         defaults.set(visible, forKey: "showSkipIntro")
     }
 
-    static func gestures(in defaults: UserDefaults = .standard) -> PlayerGesturePreferences {
+    static func remembersSource() -> Bool {
+        defaults.object(forKey: "remembersSource") as? Bool ?? true
+    }
+
+    static func saveRemembersSource(_ remembers: Bool) {
+        defaults.set(remembers, forKey: "remembersSource")
+    }
+
+    static func rememberedSources() -> RememberedSources {
+        defaults.data(forKey: "rememberedSources")
+            .flatMap { try? JSONDecoder().decode(RememberedSources.self, from: $0) } ?? RememberedSources()
+    }
+
+    static func save(_ sources: RememberedSources) {
+        if let data = try? JSONEncoder().encode(sources) { defaults.set(data, forKey: "rememberedSources") }
+    }
+
+    static func recentSearches() -> RecentSearches {
+        defaults.data(forKey: "recentlyOpened")
+            .flatMap { try? JSONDecoder().decode(RecentSearches.self, from: $0) } ?? RecentSearches()
+    }
+
+    static func save(_ recent: RecentSearches) {
+        if let data = try? JSONEncoder().encode(recent) { defaults.set(data, forKey: "recentlyOpened") }
+    }
+
+    static func gestures() -> PlayerGesturePreferences {
         defaults.data(forKey: "playerGestures")
             .flatMap { try? JSONDecoder().decode(PlayerGesturePreferences.self, from: $0) }
             ?? PlayerGesturePreferences()
     }
 
-    static func save(_ gestures: PlayerGesturePreferences, in defaults: UserDefaults = .standard) {
+    static func save(_ gestures: PlayerGesturePreferences) {
         if let data = try? JSONEncoder().encode(gestures) { defaults.set(data, forKey: "playerGestures") }
     }
 
-    static func showContinueWatching(in defaults: UserDefaults = .standard) -> Bool {
+    static func showContinueWatching() -> Bool {
         defaults.object(forKey: "showContinueWatching") as? Bool ?? true
     }
 
-    static func saveContinueWatching(_ visible: Bool, in defaults: UserDefaults = .standard) {
+    static func saveContinueWatching(_ visible: Bool) {
         defaults.set(visible, forKey: "showContinueWatching")
     }
 
-    static func removeRetiredPreferences(in defaults: UserDefaults = .standard) {
+    static func setupFinished() -> Bool { defaults.bool(forKey: "setupFinished") }
+
+    static func saveSetupFinished() { defaults.set(true, forKey: "setupFinished") }
+
+    static func removeRetiredPreferences() {
         defaults.removeObject(forKey: "automaticallyOpenLastStream")
+        // Recent searches are now the titles opened, not the words typed.
+        for key in ["recentSearches", "recentTitles"] { defaults.removeObject(forKey: key) }
         // Folder sync was removed; forget its folder and state.
         for key in [
             "syncFolderBookmark", "syncFolderName", "syncDeviceID", "syncIncludesAddons", "syncLastDate",
@@ -59,6 +107,6 @@ enum AppPreferenceStorage {
             defaults.removeObject(forKey: key)
         }
         try? FileManager.default.removeItem(
-            at: LibraryStorage.url.deletingLastPathComponent().appendingPathComponent("sync-state.json"))
+            at: LibraryStorage.url.deletingLastPathComponent().appending(path: "sync-state.json"))
     }
 }

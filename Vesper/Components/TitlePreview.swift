@@ -24,7 +24,6 @@ struct TitlePreviewContent {
 struct TitlePreviewAction: Identifiable {
     let title: String
     let systemImage: String
-    var isDestructive = false
     let perform: () -> Void
     var id: String { title }
 }
@@ -46,7 +45,7 @@ extension View {
         return contentShape(.contextMenuPreview, shape)
             .contextMenu {
                 ForEach(actions()) { action in
-                    Button(role: action.isDestructive ? .destructive : nil, action: action.perform) {
+                    Button(action: action.perform) {
                         Label(action.title, systemImage: action.systemImage)
                     }
                 }

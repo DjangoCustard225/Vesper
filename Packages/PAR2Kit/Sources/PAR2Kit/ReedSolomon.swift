@@ -29,7 +29,10 @@ enum ReedSolomon {
             try progress(Double(col) / Double(max(1, m)))
             // Find a non-zero pivot in this column.
             var pivot = -1
-            for r in col..<m where matrix[r * m + col] != 0 { pivot = r; break }
+            for r in col..<m where matrix[r * m + col] != 0 {
+                pivot = r
+                break
+            }
             guard pivot >= 0 else { return false }
 
             if pivot != col {
@@ -59,9 +62,6 @@ enum ReedSolomon {
     }
 
     /// block *= scalar (word-wise GF multiply).
-    static func scale(_ block: inout [UInt16], by scalar: UInt16) {
-        scale(&block, by: scalar, checkpoint: {})
-    }
     static func scale(
         _ block: inout [UInt16], by scalar: UInt16,
         checkpoint: () throws -> Void
@@ -76,6 +76,7 @@ enum ReedSolomon {
     static func addScaled(_ dst: inout [UInt16], _ src: [UInt16], _ scalar: UInt16) {
         addScaled(&dst, src, scalar, checkpoint: {})
     }
+
     static func addScaled(
         _ dst: inout [UInt16], _ src: [UInt16], _ scalar: UInt16,
         checkpoint: () throws -> Void

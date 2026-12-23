@@ -14,7 +14,7 @@ struct ShelfEntry: TimelineEntry {
 
     func image(_ name: String?) -> UIImage? {
         guard let directory, let name else { return nil }
-        return UIImage(contentsOfFile: directory.appendingPathComponent(name).path)
+        return UIImage(contentsOfFile: directory.appending(path: name).path)
     }
 
     static func load(at date: Date = .now) -> ShelfEntry {

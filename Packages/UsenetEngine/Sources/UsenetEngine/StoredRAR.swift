@@ -1,4 +1,5 @@
 import Foundation
+import UsenetWire
 
 struct RARPart: Sendable {
     let name: String
@@ -11,20 +12,30 @@ struct RARPart: Sendable {
     let compressed: Bool
     var cipher: RARCipher? = nil
 }
-struct RARVolume: Sendable { let parts: [RARPart]; let next: Bool }
+
+struct RARVolume: Sendable {
+    let parts: [RARPart]
+    let next: Bool
+}
 
 struct BinaryCursor {
     let bytes: [UInt8]
     var index: Int
-    init(_ data: Data, index: Int = 0) { bytes = Array(data); self.index = index }
+    init(_ data: Data, index: Int = 0) {
+        bytes = Array(data)
+        self.index = index
+    }
+
     mutating func uint(_ count: Int) throws -> UInt64 {
         guard count >= 0, count <= 8, index >= 0, index <= bytes.count - count else {
             throw UsenetError.corrupt
         }
         var value: UInt64 = 0
-        for shift in 0..<count { value |= UInt64(bytes[index + shift]) << (shift * 8) }; index += count;
+        for shift in 0..<count { value |= UInt64(bytes[index + shift]) << (shift * 8) }
+        index += count
         return value
     }
+
     mutating func vint() throws -> Int64 {
         var value: UInt64 = 0
         for part in 0..<10 {
@@ -32,14 +43,17 @@ struct BinaryCursor {
             guard part < 9 || byte <= 1 else { throw UsenetError.corrupt }
             value |= (byte & 127) << (part * 7)
             if byte & 128 == 0 {
-                guard value <= UInt64(Int64.max) else { throw UsenetError.corrupt }; return Int64(value)
+                guard value <= UInt64(Int64.max) else { throw UsenetError.corrupt }
+                return Int64(value)
             }
         }
         throw UsenetError.corrupt
     }
+
     mutating func data(_ count: Int) throws -> Data {
         guard count >= 0, index >= 0, index <= bytes.count - count else { throw UsenetError.corrupt }
-        defer { index += count }; return Data(bytes[index..<(index + count)])
+        defer { index += count }
+        return Data(bytes[index..<(index + count)])
     }
 }
 
@@ -59,6 +73,13 @@ private struct RAR5Encryption {
 }
 
 enum StoredRAR {
+    /// Whether everything playback needs from a volume has been read: a file that goes on in the next
+    /// volume is the last thing in this one, and nothing but an end marker fits in the last few bytes.
+    /// Reading the marker itself would cost a whole article from the end of every volume.
+    private static func isComplete(_ part: RARPart?, end: Int64, length: Int64) -> Bool {
+        part?.after == true || length - end < 64
+    }
+
     static func scan(_ resource: any ByteResource, keys: RARKeyStore? = nil) async throws -> RARVolume {
         let size = try await resource.size()
         guard size >= 8 else { throw UsenetError.unsupported }
@@ -71,10 +92,13 @@ enum StoredRAR {
         }
         throw UsenetError.unsupported
     }
+
     private static func bytes(_ resource: any ByteResource, offset: Int64, count: Int) async throws -> Data {
         let data = try await resource.read(offset: offset, count: count, priority: .playback)
-        guard data.count == count else { throw UsenetError.corrupt }; return data
+        guard data.count == count else { throw UsenetError.corrupt }
+        return data
     }
+
     private static func aligned(_ count: Int) -> Int { (count + 15) & ~15 }
     private static func scan4(_ resource: any ByteResource, length: Int64, keys: RARKeyStore?) async throws
         -> RARVolume
@@ -90,7 +114,8 @@ enum StoredRAR {
                 let salt = try await bytes(resource, offset: offset, count: 8)
                 let cipher = try await keys.rar3(salt: salt)
                 let first = try cipher.decrypt(try await bytes(resource, offset: offset + 8, count: 16))
-                var base = BinaryCursor(first, index: 5); let size = Int(try base.uint(2))
+                var base = BinaryCursor(first, index: 5)
+                let size = Int(try base.uint(2))
                 guard size >= 7, offset + 8 + Int64(aligned(size)) <= length else {
                     throw UsenetError.badPassword
                 }
@@ -102,11 +127,11 @@ enum StoredRAR {
                 var base = BinaryCursor(try await bytes(resource, offset: offset, count: 7), index: 5)
                 let size = Int(try base.uint(2))
                 guard size >= 7, offset + Int64(size) <= length else { throw UsenetError.corrupt }
-                header = try await bytes(resource, offset: offset, count: size);
+                header = try await bytes(resource, offset: offset, count: size)
                 payload = offset + Int64(size)
             }
             var base = BinaryCursor(header)
-            let checksum = try base.uint(2), type = try base.uint(1), flags = try base.uint(2);
+            let checksum = try base.uint(2), type = try base.uint(1), flags = try base.uint(2)
             _ = try base.uint(2)
             guard UInt64(CRC32.checksum(of: header.dropFirst(2)) & 0xffff) == checksum else {
                 throw encryptedHeaders ? UsenetError.badPassword : UsenetError.corrupt
@@ -117,14 +142,17 @@ enum StoredRAR {
             if type == 0x74 {
                 guard flags & 0x8000 != 0, header.count >= 32 else { throw UsenetError.corrupt }
                 var unpacked = try cursor.uint(4)
-                _ = try cursor.uint(1); _ = try cursor.uint(4); _ = try cursor.uint(4)
+                _ = try cursor.uint(1)
+                _ = try cursor.uint(4)
+                _ = try cursor.uint(4)
                 let version = try cursor.uint(1), method = try cursor.uint(1),
                     nameLength = Int(try cursor.uint(2))
-                ; _ = try cursor.uint(4)
+                _ = try cursor.uint(4)
                 if flags & 0x100 != 0 {
                     let highPacked = try cursor.uint(4), highUnpacked = try cursor.uint(4)
                     guard highPacked <= UInt64(Int64.max) >> 32 else { throw UsenetError.corrupt }
-                    dataSize |= Int64(highPacked << 32); unpacked |= highUnpacked << 32
+                    dataSize |= Int64(highPacked << 32)
+                    unpacked |= highUnpacked << 32
                 }
                 let raw = try cursor.data(nameLength), ansi = raw.prefix { $0 != 0 }
                 guard
@@ -147,10 +175,14 @@ enum StoredRAR {
             offset = try checkedAdd(payload, dataSize)
             guard offset <= length else { throw UsenetError.corrupt }
             if type == 0x7b { return RARVolume(parts: result, next: flags & 1 != 0) }
+            if type == 0x74, isComplete(result.last, end: offset, length: length) {
+                return RARVolume(parts: result, next: result.last?.after == true)
+            }
             if offset == length { return RARVolume(parts: result, next: result.last?.after == true) }
         }
         throw UsenetError.unsupported
     }
+
     private static func encryption5(_ cursor: inout BinaryCursor, withIV: Bool) throws -> RAR5Encryption {
         guard try cursor.vint() == 0 else { throw UsenetError.unsupported }
         let flags = try cursor.vint(), rounds = Int(try cursor.uint(1))
@@ -160,6 +192,7 @@ enum StoredRAR {
         let hash = flags & 1 != 0 ? try cursor.data(4) : nil
         return RAR5Encryption(salt: salt, logRounds: rounds, iv: iv, check: check, checkHash: hash)
     }
+
     private static func scan5(_ resource: any ByteResource, length: Int64, keys: RARKeyStore?) async throws
         -> RARVolume
     {
@@ -192,11 +225,12 @@ enum StoredRAR {
             } else {
                 let first = try await bytes(resource, offset: offset, count: Int(min(16, length - offset)))
                 var head = BinaryCursor(first, index: 4)
-                let count = try head.vint(); headerStart = head.index
+                let count = try head.vint()
+                headerStart = head.index
                 guard count > 0, count <= 1024 * 1024, offset + Int64(headerStart) + count <= length else {
                     throw UsenetError.corrupt
                 }
-                header = try await bytes(resource, offset: offset, count: headerStart + Int(count));
+                header = try await bytes(resource, offset: offset, count: headerStart + Int(count))
                 payload = offset + Int64(header.count)
             }
             var checksumCursor = BinaryCursor(header)
@@ -215,10 +249,12 @@ enum StoredRAR {
                 _ = try await headers!.cipher(keys)
             }
             if type == 2 {
-                let fileFlags = try cursor.vint(), unpacked = try cursor.vint(); _ = try cursor.vint()
+                let fileFlags = try cursor.vint(), unpacked = try cursor.vint()
+                _ = try cursor.vint()
                 if fileFlags & 2 != 0 { _ = try cursor.uint(4) }
                 if fileFlags & 4 != 0 { _ = try cursor.uint(4) }
-                let compression = try cursor.vint(); _ = try cursor.vint()
+                let compression = try cursor.vint()
+                _ = try cursor.vint()
                 let nameLength = try cursor.vint()
                 guard nameLength > 0, nameLength <= 4096,
                     cursor.index + Int(nameLength) <= header.count - Int(extra)
@@ -260,10 +296,14 @@ enum StoredRAR {
             guard next <= length else { throw UsenetError.corrupt }
             if type == 5 { return RARVolume(parts: result, next: try cursor.vint() & 1 != 0) }
             offset = next
+            if type == 2, isComplete(result.last, end: offset, length: length) {
+                return RARVolume(parts: result, next: result.last?.after == true)
+            }
             if offset == length { return RARVolume(parts: result, next: result.last?.after == true) }
         }
         throw UsenetError.unsupported
     }
+
     static func videos(_ volumes: [(Int, RARVolume)], startingAt firstID: Int) throws -> [UsenetVideo] {
         var videos: [UsenetVideo] = [], name: String?, extents: [VideoExtent] = [], expected: Int64?,
             cipher: RARCipher?
@@ -275,7 +315,10 @@ enum StoredRAR {
                     guard name == part.name, !extents.isEmpty else { throw UsenetError.missingArticle }
                 } else {
                     guard name == nil else { throw UsenetError.missingArticle }
-                    name = part.name; extents = []; expected = part.unpacked; cipher = part.cipher
+                    name = part.name
+                    extents = []
+                    expected = part.unpacked
+                    cipher = part.cipher
                 }
                 if UsenetVideo.isVideo(part.name) {
                     if part.compressed { throw UsenetError.compressed }
@@ -300,10 +343,14 @@ enum StoredRAR {
                                 id: firstID + videos.count, name: (part.name as NSString).lastPathComponent,
                                 extents: extents, cipher: cipher, plainLength: plain))
                     }
-                    name = nil; extents = []; expected = nil; cipher = nil
+                    name = nil
+                    extents = []
+                    expected = nil
+                    cipher = nil
                 }
             }
         }
-        guard name == nil else { throw UsenetError.missingArticle }; return videos
+        guard name == nil else { throw UsenetError.missingArticle }
+        return videos
     }
 }

@@ -54,6 +54,8 @@ public struct StreamResults: Sendable {
 public final class StreamLoadingController {
     public private(set) var result = StreamResults()
     public private(set) var loading = true
+    /// Whether any add-on has yet to answer. `loading` ends with the first sources, to show them.
+    public private(set) var searching = true
     @ObservationIgnored private var request: Task<Void, Never>?
     @ObservationIgnored private var generation = UUID()
     @ObservationIgnored private var key: String?
@@ -65,6 +67,7 @@ public final class StreamLoadingController {
         request?.cancel()
         request = nil
         loading = false
+        searching = false
     }
 
     public func load(
@@ -78,6 +81,7 @@ public final class StreamLoadingController {
         }
         let current = generation
         loading = true
+        searching = true
         let task = Task {
             let next = await fetch { partial in
                 guard self.generation == current, !Task.isCancelled, !partial.options.isEmpty else { return }
@@ -87,6 +91,7 @@ public final class StreamLoadingController {
             guard self.generation == current, !Task.isCancelled else { return }
             self.result = next
             self.loading = false
+            self.searching = false
             self.request = nil
         }
         request = task
@@ -95,6 +100,9 @@ public final class StreamLoadingController {
         } onCancel: {
             task.cancel()
         }
-        if generation == current { loading = false }
+        if generation == current {
+            loading = false
+            searching = false
+        }
     }
 }

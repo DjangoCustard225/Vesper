@@ -118,7 +118,10 @@ struct TraktTitle: Decodable, Sendable {
 struct TraktWatchedMovie: Decodable {
     let movie: TraktTitle
     let lastWatchedAt: String
-    enum CodingKeys: String, CodingKey { case movie; case lastWatchedAt = "last_watched_at" }
+    enum CodingKeys: String, CodingKey {
+        case movie
+        case lastWatchedAt = "last_watched_at"
+    }
 }
 
 struct TraktWatchedShow: Decodable {
@@ -126,7 +129,10 @@ struct TraktWatchedShow: Decodable {
         struct Episode: Decodable {
             let number: Int
             let lastWatchedAt: String
-            enum CodingKeys: String, CodingKey { case number; case lastWatchedAt = "last_watched_at" }
+            enum CodingKeys: String, CodingKey {
+                case number
+                case lastWatchedAt = "last_watched_at"
+            }
         }
         let number: Int
         let episodes: [Episode]
@@ -134,7 +140,10 @@ struct TraktWatchedShow: Decodable {
     let show: TraktTitle
     let lastWatchedAt: String
     let seasons: [Season]
-    enum CodingKeys: String, CodingKey { case show, seasons; case lastWatchedAt = "last_watched_at" }
+    enum CodingKeys: String, CodingKey {
+        case show, seasons
+        case lastWatchedAt = "last_watched_at"
+    }
 }
 
 public struct TraktWatchedEntry: Sendable {
@@ -169,8 +178,6 @@ public struct TraktHistoryChange: Codable, Identifiable, Sendable {
         var compact = media
         compact.videos = nil
         compact.description = nil
-        compact.cast = nil
-        compact.director = nil
         self.media = compact
         self.videoID = videoID
         self.action = action

@@ -1,29 +1,36 @@
-import SafariServices
 import SwiftUI
 
 struct SimklSettingsView: View {
     @Environment(AppStore.self) private var store
     @State private var signingIn = false
-    @State private var disconnecting = false
 
     var body: some View {
         @Bindable var simkl = store.simkl
         Form {
-            Section("Account") {
-                LabeledContent("Status", value: status)
-                if !simkl.isConnected || simkl.needsReconnect {
-                    Button(simkl.needsReconnect ? "Sign In Again" : "Connect SIMKL") { signingIn = true }
-                }
-                if let error = simkl.error {
-                    Text(error).font(.footnote).foregroundStyle(.red)
+            SettingsIntro(
+                title: "SIMKL", text: "Syncs what you’ve watched across your devices.",
+                symbol: "checkmark", status: status,
+                isConnected: simkl.isAuthorizing ? nil : simkl.isConnected && !simkl.needsReconnect)
+            if simkl.state.accountName != nil || connectionIssue {
+                Section {
+                    if let name = simkl.state.accountName, simkl.isConnected {
+                        LabeledContent("Account", value: name)
+                    }
+                    if connectionIssue {
+                        Button(simkl.needsReconnect ? "Sign In Again" : "Connect SIMKL") { signingIn = true }
+                            .disabled(simkl.isAuthorizing)
+                        if let error = simkl.error {
+                            TrackingIssueNotice(title: "Connection needs attention", message: error)
+                        }
+                    }
                 }
             }
             if simkl.isConnected {
-                Section {
-                    LabeledContent(
-                        "Tracking", value: store.activeTrackingService == .simkl ? "Active" : "Paused")
-                    if store.activeTrackingService != .simkl {
-                        Button("Use SIMKL") { store.activeTrackingService = .simkl }
+                if store.activeTrackingService != .simkl {
+                    Section {
+                        Button("Track With SIMKL") { store.activeTrackingService = .simkl }
+                    } footer: {
+                        Text("Connected, but not in use.")
                     }
                 }
                 Section("Sync") {
@@ -34,13 +41,13 @@ struct SimklSettingsView: View {
                         }
                     } label: {
                         HStack {
-                            Text(simkl.isSyncing ? "Syncing…" : "Sync now")
+                            Text(simkl.isSyncing ? "Syncing…" : "Sync Now")
                             Spacer()
                             if simkl.isSyncing { ProgressView().accessibilityHidden(true) }
                         }
                     }.disabled(
                         simkl.isSyncing || simkl.needsReconnect || !simkl.enabled || !simkl.syncWatched)
-                    LabeledContent("Last synced") {
+                    LabeledContent("Last Synced") {
                         if let date = simkl.state.lastSyncedAt {
                             Text(date, format: .relative(presentation: .named)).foregroundStyle(.secondary)
                         } else {
@@ -48,26 +55,42 @@ struct SimklSettingsView: View {
                         }
                     }
                     if !simkl.state.pending.isEmpty {
-                        LabeledContent("Unsent changes", value: String(simkl.state.pending.count))
+                        NavigationLink {
+                            TrackingPendingChangesView(
+                                service: "SIMKL", changes: { store.simkl.state.pending },
+                                discard: store.simkl.discard)
+                        } label: {
+                            LabeledContent("Unsent Changes", value: String(simkl.state.pending.count))
+                        }
+                    }
+                    if !connectionIssue, let error = simkl.error {
+                        TrackingIssueNotice(title: "Sync needs attention", message: error)
                     }
                 }
                 Section {
-                    Toggle("Sync watch history", isOn: $simkl.syncWatched).onChange(of: simkl.syncWatched) {
+                    SettingsToggle(
+                        "Sync History", detail: "Keep watched titles up to date",
+                        isOn: $simkl.syncWatched
+                    ).onChange(of: simkl.syncWatched) {
                         _, enabled in if enabled { Task { await store.syncSimkl() } }
                     }
-                    Toggle("Scrobble playback", isOn: $simkl.scrobbling)
+                    SettingsToggle(
+                        "Update While Watching", detail: "Save your place as you watch",
+                        isOn: $simkl.scrobbling)
+                    if let error = simkl.scrobbleError {
+                        TrackingIssueNotice(title: "Updates while watching need attention", message: error)
+                    }
                 } header: {
                     Text("Preferences")
                 }
-                Section {
-                    Button("Switch account") {
-                        Task {
-                            await simkl.disconnect()
-                            if !simkl.isConnected { signingIn = true }
-                        }
-                    }
-                    Button("Disconnect SIMKL", role: .destructive) { disconnecting = true }
-                }
+                TrackingAccountSection(
+                    service: "SIMKL", website: URL(string: "https://simkl.com/settings/connected-apps/")!,
+                    disconnect: {
+                        await simkl.disconnect()
+                        return !simkl.isConnected
+                    }, signIn: { signingIn = true }
+                )
+                .disabled(simkl.isAuthorizing)
             }
         }
         .appScrollEdges()
@@ -76,71 +99,29 @@ struct SimklSettingsView: View {
             await simkl.loadState()
             await simkl.verify(force: true)
         }
-        .sheet(isPresented: $signingIn) { SimklSignInSheet() }
-        .confirmationDialog("Disconnect SIMKL?", isPresented: $disconnecting, titleVisibility: .visible) {
-            Button("Disconnect", role: .destructive) { Task { await simkl.disconnect() } }
-        } message: {
-            Text("Your local watch history will be kept.")
+        .sheet(isPresented: $signingIn) { signInSheet }
+    }
+
+    private var connectionIssue: Bool { !store.simkl.isConnected || store.simkl.needsReconnect }
+
+    private var signInSheet: some View {
+        let simkl = store.simkl
+        return TrackingSignInSheet(
+            service: "SIMKL",
+            code: simkl.deviceCode.map { .init(text: $0.userCode, website: $0.approvalURL) },
+            isAuthorizing: simkl.isAuthorizing, isApproved: simkl.isConnected,
+            isFinished: simkl.isConnected && !simkl.needsReconnect, error: simkl.error,
+            signOut: ("Open SIMKL’s Website", URL(string: "https://simkl.com")!),
+            start: simkl.startAuthorization, cancel: simkl.cancelAuthorization
+        ) {
+            if !store.trakt.isConnected { store.activeTrackingService = .simkl }
+            Task { await store.resumeTrakt() }
         }
     }
 
     private var status: String {
+        if store.simkl.isAuthorizing { return "Connecting…" }
         if store.simkl.needsReconnect { return "Sign in again" }
         return store.simkl.isConnected ? "Connected" : "Not connected"
     }
-}
-
-private struct SimklSignInSheet: View {
-    @Environment(AppStore.self) private var store
-    @Environment(\.dismiss) private var dismiss
-    @State private var browserURL: URL?
-
-    var body: some View {
-        NavigationStack {
-            Form {
-                if let code = store.simkl.deviceCode {
-                    Section {
-                        Text(code.userCode).font(.largeTitle.monospaced().weight(.semibold))
-                            .textSelection(.enabled).frame(maxWidth: .infinity)
-                        Button("Open SIMKL") {
-                            var components = URLComponents(
-                                url: code.verificationURI, resolvingAgainstBaseURL: false)
-                            components?.queryItems = [URLQueryItem(name: "user_code", value: code.userCode)]
-                            browserURL = components?.url
-                        }
-                        ProgressView("Waiting for approval…")
-                    } footer: {
-                        Text("Sign in and approve Vesper on SIMKL. The code is filled in for you.")
-                    }
-                } else if store.simkl.isAuthorizing {
-                    ProgressView("Connecting…")
-                }
-                if let error = store.simkl.error {
-                    Text(error).foregroundStyle(.red)
-                    Button("Try again") { store.simkl.startAuthorization() }
-                }
-            }
-            .navigationTitle("Connect SIMKL").navigationBarTitleDisplayMode(.inline)
-            .toolbar { ToolbarItem(placement: .cancellationAction) { Button(role: .close) { dismiss() } } }
-        }
-        .presentationDetents([.medium])
-        .onAppear { store.simkl.startAuthorization() }
-        .onDisappear { store.simkl.cancelAuthorization() }
-        .sheet(isPresented: Binding(get: { browserURL != nil }, set: { if !$0 { browserURL = nil } })) {
-            if let browserURL { SimklBrowser(url: browserURL).ignoresSafeArea() }
-        }
-        .onChange(of: store.simkl.isConnected) { _, connected in
-            if connected {
-                browserURL = nil
-                if !store.trakt.isConnected { store.activeTrackingService = .simkl };
-                Task { await store.resumeTrakt() }; dismiss()
-            }
-        }
-    }
-}
-
-private struct SimklBrowser: UIViewControllerRepresentable {
-    let url: URL
-    func makeUIViewController(context: Context) -> SFSafariViewController { SFSafariViewController(url: url) }
-    func updateUIViewController(_ controller: SFSafariViewController, context: Context) {}
 }

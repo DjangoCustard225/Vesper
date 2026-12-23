@@ -8,6 +8,8 @@ struct VesperApp: App {
     @State private var store: AppStore
     @Environment(\.scenePhase) private var scenePhase
     @State private var foregroundWork: Task<Void, Never>?
+    /// Whether Vesper has been off screen, rather than behind Control Center or an alert.
+    @State private var wasInBackground = false
 
     init() {
         let store = AppStore()
@@ -19,48 +21,51 @@ struct VesperApp: App {
         // this covers scroll views UIKit creates on its own.
         UIScrollView.appearance().showsVerticalScrollIndicator = false
         UIScrollView.appearance().showsHorizontalScrollIndicator = false
-        NetworkRecovery.start()
+        NetworkRecovery.start { [weak store] in await store?.renewConnections() }
     }
 
     var body: some Scene {
         WindowGroup {
             RootView().environment(store).tint(.white).preferredColorScheme(.dark).scrollIndicators(.hidden)
-                .onChange(of: scenePhase) { _, phase in
+                .onChange(of: scenePhase, initial: true) { previous, phase in
                     if phase == .active {
-                        store.downloads.enterForeground()
-                        store.downloads.start()
+                        store.downloads.enterForeground(returning: wasInBackground)
+                        wasInBackground = false
                         // Coming back, the screen redraws and the first scroll decodes artwork. The widgets
                         // and the player check wait until the screen has drawn and isn't being touched or
                         // scrolled, so none of it lands on top of that.
                         foregroundWork?.cancel()
                         foregroundWork = Task {
+                            await store.recoverFromLockedLaunch()
                             await UserIdle.wait()
                             guard !Task.isCancelled else { return }
                             store.refreshPlayers()
+                            store.refreshIfStale()
                             WidgetPublisher.shared.schedule(store: store, delay: .zero)
                             await store.resumeTrakt()
                             await store.verifyTracking()
+                            guard !Task.isCancelled else { return }
+                            await CacheMaintenance.runIfDue()
                         }
                     }
-                    if phase == .background {
+                    // The first phase is reported too, and starting in the background isn't leaving.
+                    if phase == .background, previous != phase {
+                        wasInBackground = true
                         foregroundWork?.cancel()
                         foregroundWork = nil
                         ArtworkPipeline.shared.trimForBackground()
                         store.trakt.suspend()
                         store.simkl.suspendSync()
                         store.downloads.enterBackground()
-                        WidgetPublisher.shared.schedule(store: store, delay: .zero)
                         WidgetRefresh.schedule()
-                        Task {
+                        BackgroundTime.hold("Vesper save") {
                             await store.flushWatchProgress()
                             await store.flushLibrary()
                             await DiagnosticRecorder.shared.flush()
+                            // After the saves, so the widgets show where the video was left.
+                            await WidgetPublisher.shared.schedule(store: store, delay: .zero).value
                         }
                     }
-                }
-                .task {
-                    await store.resumeTrakt()
-                    await store.verifyTracking()
                 }
                 .onReceive(
                     NotificationCenter.default.publisher(
@@ -77,16 +82,15 @@ struct RootView: View {
     private enum AppTab: Hashable { case discover, library, settings, search }
     @Environment(AppStore.self) private var store
     @State private var selectedTab = AppTab.discover
-    @State private var showingSearch = false
-    /// What a Siri or Shortcuts search asked for, filled in when Search opens.
-    @State private var searchRequest = ""
-    @State private var pendingSearchResult: MediaItem?
+    @State private var searchRequest = SearchRequest()
     @State private var presented: PresentedTitle?
     @State private var launch = OfflineLaunch()
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.horizontalSizeClass) private var sizeClass
 
     var body: some View {
+        @Bindable var store = store
+        @Bindable var downloads = store.downloads
         Group {
             switch launch.mode {
             case .waiting:
@@ -106,47 +110,36 @@ struct RootView: View {
                 }
             }
         }
+        // Here rather than on the tabs, as setup installs add-ons too.
+        .sheet(isPresented: $store.showInstall) {
+            InstallAddonView(initialURL: store.incomingAddon ?? "")
+        }
         // Larger posters on a wide window, such as a full-screen iPad. Sheets inherit this.
         .environment(\.posterWidth, sizeClass == .regular ? Design.widePosterWidth : Design.posterWidth)
         // The first screen fades up from the black launch screen instead of cutting in.
         .animation(reduceMotion ? nil : .easeOut(duration: 0.35), value: launch.mode)
         .animation(reduceMotion ? nil : .easeOut(duration: 0.35), value: store.needsSetup)
-        .onAppear { checkInitialNetwork() }
-        .onChange(of: store.downloads.networkStatusKnown) { _, _ in checkInitialNetwork() }
-        .alert(
-            "Downloads",
-            isPresented: Binding(
-                get: { store.downloads.error != nil }, set: { if !$0 { store.downloads.error = nil } })
-        ) {
-            Button("OK") { store.downloads.error = nil }
-        } message: {
-            Text(store.downloads.error ?? "")
+        .task(id: store.downloads.networkStatusKnown) { await chooseLaunch() }
+        .onChange(of: store.downloads.networkAvailable) { _, available in
+            if available { launch.observe(available: true) }
         }
-        .alert(
-            "Storage",
-            isPresented: Binding(
-                get: { store.storageError != nil }, set: { if !$0 { store.storageError = nil } })
-        ) {
-            Button("OK") { store.storageError = nil }
-        } message: {
-            Text(store.storageError ?? "")
-        }
+        .noticePill("Downloads", error: $downloads.error)
+        .noticePill("Storage", error: $store.storageError)
     }
 
-    private func checkInitialNetwork() {
+    private func chooseLaunch() async {
         guard store.downloads.networkStatusKnown else { return }
+        if !store.downloads.networkAvailable {
+            // Wi-Fi can take a moment to join as the device wakes, and Vesper stays in the offline
+            // library once it has opened there.
+            try? await Task.sleep(for: .seconds(1))
+            guard !Task.isCancelled else { return }
+        }
         launch.observe(available: store.downloads.networkAvailable)
     }
 
     private var tabs: some View {
-        @Bindable var store = store
-        return TabView(
-            selection: Binding(
-                get: { selectedTab },
-                set: { tab in
-                    if tab == .search { openSearch() } else { selectedTab = tab }
-                })
-        ) {
+        TabView(selection: $selectedTab) {
             Tab("Discover", systemImage: "sparkles.tv", value: AppTab.discover) {
                 NavigationStack { DiscoverView() }
             }
@@ -154,7 +147,10 @@ struct RootView: View {
                 NavigationStack { LibraryView() }
             }
             Tab("Settings", systemImage: "gearshape", value: AppTab.settings) { settingsNavigation }
-            Tab("Search", systemImage: "magnifyingglass", value: AppTab.search, role: .search) { Color.clear }
+            Tab("Search", systemImage: "magnifyingglass", value: AppTab.search, role: .search) {
+                // A Siri or Shortcuts search starts the page afresh with its words filled in.
+                NavigationStack { SearchView(initialQuery: searchRequest.query) }.id(searchRequest.id)
+            }
         }
         .tabBarMinimizeBehavior(.onScrollDown)
         // The Go menu's commands, ⌘1 to ⌘3 and ⌘F, act on this window.
@@ -165,7 +161,7 @@ struct RootView: View {
                 case .discover: selectedTab = .discover
                 case .library: selectedTab = .library
                 case .settings: selectedTab = .settings
-                case .search: openSearch()
+                case .search: selectedTab = .search
                 }
             }
         )
@@ -175,7 +171,6 @@ struct RootView: View {
             Task {
                 await store.waitUntilLoaded()
                 guard let item = SpotlightIndex.item(for: key, store: store) else { return }
-                showingSearch = false
                 presented = PresentedTitle(item: item)
             }
         }
@@ -192,10 +187,11 @@ struct RootView: View {
             if url.scheme == WidgetLink.scheme, url.host == AppShortcutLink.searchHost {
                 // Opened by the Search shortcut.
                 presented = nil
-                openSearch(
-                    URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first {
+                searchRequest = SearchRequest(
+                    query: URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first {
                         $0.name == "q"
                     }?.value ?? "")
+                selectedTab = .search
                 return
             }
             if url.scheme == WidgetLink.scheme, url.host.flatMap(WidgetLink.Action.init(rawValue:)) != nil {
@@ -204,37 +200,11 @@ struct RootView: View {
                 Task {
                     await store.waitUntilLoaded()
                     guard let title = PresentedTitle(widgetURL: url, store: store) else { return }
-                    showingSearch = false
                     presented = title
                 }
                 return
             }
-            if url.scheme == "stremio" {
-                store.incomingAddon = url.absoluteString
-                store.showInstall = true
-            } else if AppIdentity.urlSchemes.contains(url.scheme ?? ""),
-                let value = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first(
-                    where: { $0.name == "url" })?.value
-            {
-                store.incomingAddon = value
-                store.showInstall = true
-            }
-        }
-        .sheet(isPresented: $store.showInstall) {
-            InstallAddonView(initialURL: store.incomingAddon ?? "")
-        }
-        .sheet(isPresented: $showingSearch, onDismiss: openSearchResult) {
-            NavigationStack {
-                SearchView(
-                    onSelect: { item in
-                        guard showingSearch else { return }
-                        pendingSearchResult = item
-                        showingSearch = false
-                    }, initialQuery: searchRequest)
-            }
-            .presentationDetents([.large]).presentationDragIndicator(.hidden)
-            // On iPad, the size of a page rather than a small card in the middle of the screen.
-            .presentationSizing(.page)
+            _ = store.openAddonLink(url)
         }
         .fullScreenCover(item: $presented) { title in
             NavigationStack {
@@ -262,14 +232,12 @@ struct RootView: View {
                 NavigationSplitView {
                     // The chosen row is highlighted in grey. The app's white accent would leave its
                     // white label unreadable.
-                    SettingsView(headingInList: true).tint(Color(white: 0.3)).labelStyle(
-                        WhiteIconLabelStyle()
-                    )
-                    // On the app's black, not the lighter sidebar grey.
-                    .scrollContentBackground(.hidden)
-                    .containerBackground(Design.background, for: .navigation)
-                    // The tab bar already moves between sections; the list stays put.
-                    .toolbar(removing: .sidebarToggle)
+                    SettingsView(headingInList: true).tint(Color(white: 0.3))
+                        // On the app's black, not the lighter sidebar grey.
+                        .scrollContentBackground(.hidden)
+                        .containerBackground(Design.background, for: .navigation)
+                        // The tab bar already moves between sections; the list stays put.
+                        .toolbar(removing: .sidebarToggle)
                 } detail: {
                     ContentUnavailableView("Choose a Setting", systemImage: "gearshape")
                 }
@@ -280,17 +248,12 @@ struct RootView: View {
         }
         .toggleStyle(SwitchToggleStyle(tint: Color(white: 0.42)))
     }
+}
 
-    private func openSearch(_ query: String = "") {
-        searchRequest = query
-        showingSearch = true
-    }
-
-    private func openSearchResult() {
-        guard let item = pendingSearchResult else { return }
-        pendingSearchResult = nil
-        presented = PresentedTitle(item: item)
-    }
+/// A search asked for from outside the app. Each one has its own identity.
+private struct SearchRequest {
+    let id = UUID()
+    var query = ""
 }
 
 /// Shown for the moment it takes to learn whether the device is online. It matches the launch
@@ -305,16 +268,5 @@ private struct LaunchWaiting: View {
                 try? await Task.sleep(for: .seconds(1))
                 withAnimation(.easeIn(duration: 0.3)) { showsProgress = true }
             }
-    }
-}
-
-/// Keeps a row's icon white where the tint has been changed for a list's selection highlight.
-private struct WhiteIconLabelStyle: LabelStyle {
-    func makeBody(configuration: Configuration) -> some View {
-        Label {
-            configuration.title
-        } icon: {
-            configuration.icon.foregroundStyle(.white)
-        }
     }
 }

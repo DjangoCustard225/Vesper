@@ -1,5 +1,5 @@
+import Foundation
 import QuartzCore
-import UIKit
 
 /// Waits for a moment when deferred work won't be felt: the screen has drawn and nobody is touching
 /// or scrolling it.

@@ -75,9 +75,9 @@ struct DiscoverView: View {
         }
         .ignoresSafeArea(.container, edges: items.isEmpty && !heroPending ? [] : .top)
         .appBackground()
-        // The bar stays, clear and empty, rather than hidden. Opening a title by zooming out of a
-        // poster from a page without a top bar, then letting go of a swipe back, left that title
-        // page without its back and library buttons.
+        // The bar stays, clear and empty, rather than hidden. Opening a title from a page
+        // without a top bar, then letting go of a swipe back, left that title page without its back
+        // and library buttons.
         .navigationTitle("Discover").navigationBarTitleDisplayMode(.inline)
         .toolbar(.visible, for: .navigationBar).toolbarBackground(.hidden, for: .navigationBar)
         .toolbar { ToolbarItem(placement: .principal) { Color.clear.frame(width: 1, height: 1) } }
@@ -175,7 +175,8 @@ private struct HomeCatalogPrefetch: ViewModifier {
     func body(content: Content) -> some View {
         content.prefetchArtwork(
             prefetch.urls(rows: rows, width: width, posterWidth: posterWidth),
-            size: ArtworkDecodeSize(width: posterWidth, height: posterWidth * 1.5, scale: scale))
+            size: ArtworkDecodeSize(width: posterWidth, height: posterWidth * 1.5, scale: scale),
+            later: prefetch.later(rows: rows, width: width, posterWidth: posterWidth))
     }
 }
 

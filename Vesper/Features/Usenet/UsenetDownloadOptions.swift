@@ -11,6 +11,7 @@ import Observation
     var notifications: Bool {
         didSet { UserDefaults.standard.set(notifications, forKey: "usenetNotifications") }
     }
+
     private init() {
         let defaults = UserDefaults.standard
         bandwidthKBps = min(1_000_000, max(0, defaults.integer(forKey: "usenetBandwidthKBps")))

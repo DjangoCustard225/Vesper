@@ -1,4 +1,5 @@
 import Foundation
+
 #if canImport(Network)
 import Network
 
@@ -23,7 +24,9 @@ public actor UsenetHTTPServer {
         onFailure: @escaping @Sendable (UsenetError) -> Void = { _ in }
     ) async throws -> URL {
         await stop()
-        self.session = session; self.video = video; self.onFailure = onFailure
+        self.session = session
+        self.video = video
+        self.onFailure = onFailure
         restarts = 0
         let ext = (video.name as NSString).pathExtension.lowercased()
         path = "/" + UUID().uuidString + "/video." + (UsenetVideo.isVideo(video.name) ? ext : "bin")
@@ -39,7 +42,10 @@ public actor UsenetHTTPServer {
                     case .ready:
                         guard let port = listener?.port?.rawValue,
                             let url = URL(string: "http://127.0.0.1:\(port)\(selectedPath)")
-                        else { result.finish(.failure(UsenetError.connection)); return }
+                        else {
+                            result.finish(.failure(UsenetError.connection))
+                            return
+                        }
                         result.finish(.success(url))
                     case .failed, .cancelled:
                         result.finish(.failure(UsenetError.connection))
@@ -56,12 +62,14 @@ public actor UsenetHTTPServer {
         port = listener.port!.rawValue
         return url
     }
+
     private static func listener(port: NWEndpoint.Port) throws -> NWListener {
         let parameters = NWParameters.tcp
         parameters.allowLocalEndpointReuse = true
         parameters.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: port)
         return try NWListener(using: parameters)
     }
+
     /// iOS can close listening sockets while the app is suspended, and the player's URL names this
     /// port. Without a listener there, coming back to a paused Usenet stream played nothing.
     private func listenerEnded(_ ended: NWListener) async {
@@ -87,9 +95,13 @@ public actor UsenetHTTPServer {
         }
         replacement.start(queue: Self.queue)
     }
+
     private func listenerReady(_ ready: NWListener) { if listener === ready { restarts = 0 } }
     private func accept(_ connection: NWConnection) {
-        guard session != nil else { connection.cancel(); return }
+        guard session != nil else {
+            connection.cancel()
+            return
+        }
         // The player opens a new connection when it gives up on one (a seek, or coming back from the
         // background). One it left open, for example blocked mid-send, must not hold a slot forever.
         while peers.count >= 12, let oldest = arrivals.first {
@@ -98,9 +110,11 @@ public actor UsenetHTTPServer {
             peers.removeValue(forKey: oldest)?.close()
         }
         let id = UUID(), peer = NetworkWire(connection: connection)
-        peers[id] = peer; arrivals.append(id)
+        peers[id] = peer
+        arrivals.append(id)
         tasks[id] = Task { await self.handle(id, peer: peer) }
     }
+
     private func headers(_ peer: NetworkWire) async throws -> Data {
         try await withThrowingTaskGroup(of: Data.self) { group in
             group.addTask {
@@ -115,15 +129,20 @@ public actor UsenetHTTPServer {
                 throw UsenetError.invalidRange
             }
             group.addTask {
-                try await Task.sleep(for: .seconds(15)); peer.close(); throw UsenetError.timeout
+                try await Task.sleep(for: .seconds(15))
+                peer.close()
+                throw UsenetError.timeout
             }
             defer { group.cancelAll() }
             return try await group.next()!
         }
     }
+
     private func handle(_ id: UUID, peer: NetworkWire) async {
         defer {
-            peer.close(); peers[id] = nil; tasks[id] = nil
+            peer.close()
+            peers[id] = nil
+            tasks[id] = nil
             arrivals.removeAll { $0 == id }
         }
         var started = false
@@ -135,7 +154,7 @@ public actor UsenetHTTPServer {
                 request.headers["content-length"].map({ $0 == "0" }) ?? true
             else {
                 try await peer.send(
-                    Data("HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".utf8));
+                    Data("HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".utf8))
                 return
             }
             let range: HTTPByteRange
@@ -143,7 +162,7 @@ public actor UsenetHTTPServer {
                 try await peer.send(
                     Data(
                         "HTTP/1.1 416 Range Not Satisfiable\r\nContent-Range: bytes */\(video.length)\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
-                            .utf8));
+                            .utf8))
                 return
             }
             var cursor = range.start
@@ -159,9 +178,11 @@ public actor UsenetHTTPServer {
                 "HTTP/1.1 \(partial ? "206 Partial Content" : "200 OK")\r\nContent-Type: \(video.mimeType)\r\nAccept-Ranges: bytes\r\nContent-Length: \(range.count)\r\nCache-Control: no-store\r\nConnection: close\r\n"
             if partial { response += "Content-Range: bytes \(range.start)-\(range.end)/\(video.length)\r\n" }
             response += "\r\n"
-            try await peer.send(Data(response.utf8)); started = true
+            try await peer.send(Data(response.utf8))
+            started = true
             if request.method == "HEAD" { return }
-            try await peer.send(first); cursor += Int64(first.count)
+            try await peer.send(first)
+            cursor += Int64(first.count)
             // Read the next chunk while the current one is being sent, so the player's socket and
             // the article cache work at the same time. Later chunks are larger than the first,
             // which stays small so the response starts quickly.
@@ -202,11 +223,19 @@ public actor UsenetHTTPServer {
             }
         }
     }
+
     public func stop() async {
-        listener?.cancel(); listener = nil
-        tasks.values.forEach { $0.cancel() }; peers.values.forEach { $0.close() }
-        tasks = [:]; peers = [:]; arrivals = []
-        let previous = session; session = nil; video = nil; onFailure = nil
+        listener?.cancel()
+        listener = nil
+        for task in tasks.values { task.cancel() }
+        for peer in peers.values { peer.close() }
+        tasks = [:]
+        peers = [:]
+        arrivals = []
+        let previous = session
+        session = nil
+        video = nil
+        onFailure = nil
         await previous?.stop()
     }
 }

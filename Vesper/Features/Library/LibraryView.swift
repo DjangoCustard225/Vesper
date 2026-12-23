@@ -6,14 +6,17 @@ struct LibraryView: View {
     @State private var filter = "all"
     @State private var selectedDownload: MediaItem?
     @State private var selectedDetail: MediaItem?
-    @Namespace private var zoom
     @State private var titles = LibraryTitles()
+    @State private var showingDownloads = false
     var offlineOnly = false
     var goOnline: (() -> Void)? = nil
+
+    private var offline: Bool { offlineOnly || !store.downloads.networkAvailable }
 
     private var records: [DownloadRecord] {
         offlineOnly ? store.downloads.completed : store.downloads.records
     }
+
     /// What the grid's titles are built from: saved titles, each download's title, whether it has
     /// finished, and its saved artwork. Progress and messages are left out, as they change constantly.
     private var titlesKey: Int {
@@ -39,7 +42,9 @@ struct LibraryView: View {
             guard let record = downloads.first(matching: item),
                 let poster = store.downloads.localArtwork(item.poster ?? record.media.poster, record: record)
             else { return item }
-            var local = item; local.poster = poster.absoluteString; return local
+            var local = item
+            local.poster = poster.absoluteString
+            return local
         }
     }
 
@@ -84,22 +89,35 @@ struct LibraryView: View {
                     MediaGrid(
                         items: items,
                         onSelect: { item in
-                            if records.contains(where: { $0.media.isSameTitle(as: item) }) {
+                            // Offline, only what is saved can be opened. Otherwise a title always opens its
+                            // own page, which plays the download too.
+                            if offline, records.contains(where: { $0.media.isSameTitle(as: item) }) {
                                 selectedDownload = item
                             } else {
                                 selectedDetail = item
                             }
                         },
-                        onViewDetails: { selectedDetail = $0 },
-                        showsDownloadProgress: !offlineOnly, zoomNamespace: zoom)
+                        onViewDetails: offline ? { selectedDetail = $0 } : nil,
+                        showsDownloadProgress: !offlineOnly)
                 }
             }.padding(20).frame(maxWidth: 1100).frame(maxWidth: .infinity)
         }
         .appBackground().navigationTitle(offlineOnly ? "Downloaded" : "Library")
         .navigationDestination(item: $selectedDetail) {
-            DetailView(item: $0).zoomTransition(from: $0.key, in: zoom)
+            DetailView(item: $0)
         }
+        .navigationDestination(isPresented: $showingDownloads) { DownloadsView(showsSettings: true) }
         .toolbar {
+            if !offlineOnly {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button {
+                        showingDownloads = true
+                    } label: {
+                        DownloadsSymbol()
+                    }
+                    .accessibilityLabel("Downloads")
+                }
+            }
             if offlineOnly, store.downloads.networkAvailable, let goOnline {
                 ToolbarItem(placement: .topBarTrailing) { Button("Go Online", action: goOnline) }
             }

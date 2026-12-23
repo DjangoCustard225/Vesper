@@ -1,4 +1,5 @@
 import Foundation
+
 #if canImport(FoundationNetworking)
 import FoundationNetworking
 #endif
@@ -19,6 +20,16 @@ public struct SimklDeviceCode: Decodable, Sendable {
         case deviceCode = "device_code", userCode = "user_code"
         case verificationURI = "verification_uri", expiresIn = "expires_in", interval
     }
+
+    /// The approval page with the code already filled in.
+    public var approvalURL: URL {
+        verificationURI.appending(queryItems: [URLQueryItem(name: "user_code", value: userCode)])
+    }
+}
+
+public struct SimklAccount: Equatable, Sendable {
+    public let id: String
+    public let name: String?
 }
 
 public enum SimklError: LocalizedError {
@@ -61,7 +72,7 @@ public actor SimklClient {
         configuration.timeoutIntervalForRequest = 30
         let session =
             session
-            ?? URLSession(configuration: configuration, delegate: SimklRedirectGuard(), delegateQueue: nil)
+            ?? URLSession(configuration: configuration, delegate: RedirectGuard(), delegateQueue: nil)
         self.session = session
         transport = HTTPTransport(session: session, requestTimeout: 30)
     }
@@ -132,8 +143,7 @@ public actor SimklClient {
         throw SimklError.expired
     }
 
-    /// Whether the client holds an account token.
-    public var hasTokens: Bool { tokens != nil }
+    var hasTokens: Bool { tokens != nil }
 
     /// Takes tokens read after launch, for when Keychain was still locked as the app started.
     public func adopt(_ value: SimklTokens) {
@@ -158,14 +168,23 @@ public actor SimklClient {
     }
 
     public func scrobble(_ event: TraktScrobbleEvent, media: MediaItem, videoID: String) async throws {
-        var body: [String: Any] = ["progress": event.progress.isFinite ? min(100, max(0, event.progress)) : 0]
+        // SIMKL takes at most two decimals, and a Double can print more.
+        let progress = event.progress.isFinite ? min(100, max(0, event.progress)) : 0
+        let hundredths = Decimal(Int((progress * 100).rounded()))
+        var body: [String: Any] = ["progress": NSDecimalNumber(decimal: hundredths / 100)]
         body[media.type == "movie" ? "movie" : "show"] = try Self.identity(media)
         if media.type == "series" {
             guard let episode = TraktClient.episode(videoID) else { throw SimklError.unidentified }
             body["episode"] = ["season": episode.season, "number": episode.number]
         }
         let payload = try JSONSerialization.data(withJSONObject: body)
-        let data = try await authorized("scrobble/\(event.action.rawValue)", payload: payload)
+        let data: Data
+        do {
+            data = try await authorized("scrobble/\(event.action.rawValue)", payload: payload)
+        } catch SimklError.rejected(409) where event.action == .stop {
+            // Already recorded within the past hour.
+            return
+        }
         guard let result = try JSONSerialization.jsonObject(with: data) as? [String: Any],
             let action = result["action"] as? String,
             ["start", "pause", "stop", "scrobble"].contains(action)
@@ -201,13 +220,14 @@ public actor SimklClient {
         }
     }
 
-    public func accountID() async throws -> String {
+    public func account() async throws -> SimklAccount {
         let data = try await get("users/settings")
         let root = try JSONSerialization.jsonObject(with: data) as? [String: Any]
         guard let account = root?["account"] as? [String: Any], let id = account["id"], !(id is NSNull) else {
             throw SimklError.response
         }
-        return String(describing: id)
+        let name = (root?["user"] as? [String: Any])?["name"] as? String
+        return SimklAccount(id: String(describing: id), name: name?.isEmpty == false ? name : nil)
     }
 
     public func get(_ path: String, query: [URLQueryItem] = []) async throws -> Data {
@@ -288,7 +308,10 @@ public actor SimklClient {
         body["client_id"] = Self.clientID
         let data = try await request("oauth2/token", body: body)
         struct Response: Decodable {
-            let access_token: String; let refresh_token: String; let expires_in: Int; let scope: String
+            let access_token: String
+            let refresh_token: String
+            let expires_in: Int
+            let scope: String
         }
         let value = try JSONDecoder().decode(Response.self, from: data)
         guard !value.access_token.isEmpty, !value.refresh_token.isEmpty, value.expires_in > 0,
@@ -339,6 +362,9 @@ public actor SimklClient {
             case "authorization_pending": throw SimklError.pending
             case "slow_down": throw SimklError.slowDown
             case "expired_token": throw SimklError.expired
+            // One update at a time for each account; sent with status 400, not 429.
+            case "RATE_LIMIT", "rate_limit": throw SimklError.rateLimited
+            case "id_err": throw SimklError.unidentified
             default: break
             }
             if response.statusCode == 401 { throw SimklError.reconnect }
@@ -346,14 +372,5 @@ public actor SimklClient {
             throw SimklError.rejected(response.statusCode)
         }
         return data
-    }
-}
-
-private final class SimklRedirectGuard: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
-    func urlSession(
-        _ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
-        newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void
-    ) {
-        completionHandler(nil)
     }
 }

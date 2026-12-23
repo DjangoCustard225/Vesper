@@ -5,8 +5,11 @@ public struct UsenetEpisodeTarget: Sendable {
     public let episode: Int
     public let airDate: String?
     public init(season: Int, episode: Int, airDate: String? = nil) {
-        self.season = season; self.episode = episode; self.airDate = airDate
+        self.season = season
+        self.episode = episode
+        self.airDate = airDate
     }
+
     public func matches(_ video: UsenetVideo) -> Bool {
         guard season >= 0, episode > 0, video.name.utf8.count <= 4096 else { return false }
         let name = (video.name as NSString).lastPathComponent

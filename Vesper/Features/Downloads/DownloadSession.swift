@@ -1,4 +1,3 @@
-import Foundation
 import UIKit
 import VesperCore
 
@@ -38,6 +37,7 @@ final class DownloadSessionDelegate: NSObject, URLSessionDownloadDelegate, @unch
                 key, written: totalBytesWritten, expected: total, etag: etag, modified: modified)
         }
     }
+
     func urlSession(
         _ session: URLSession, downloadTask: URLSessionDownloadTask, didResumeAtOffset fileOffset: Int64,
         expectedTotalBytes: Int64
@@ -47,6 +47,7 @@ final class DownloadSessionDelegate: NSObject, URLSessionDownloadDelegate, @unch
             manager.receiveResumed(key, offset: fileOffset, total: expectedTotalBytes)
         }
     }
+
     func urlSession(
         _ session: URLSession, downloadTask: URLSessionDownloadTask, didFinishDownloadingTo location: URL
     ) {
@@ -108,6 +109,7 @@ final class DownloadSessionDelegate: NSObject, URLSessionDownloadDelegate, @unch
             }
         }
     }
+
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
         lastProgress[task.taskIdentifier] = nil
         let wasRejected = rejected.remove(task.taskIdentifier) != nil
@@ -122,10 +124,12 @@ final class DownloadSessionDelegate: NSObject, URLSessionDownloadDelegate, @unch
                 key, status: status, code: code, retryAfter: after, resumeData: data)
         }
     }
+
     func urlSession(_ session: URLSession, taskIsWaitingForConnectivity task: URLSessionTask) {
         guard let key = DownloadTaskKey(task.taskDescription) else { return }
         deliver { manager in manager.receiveWaiting(key) }
     }
+
     func urlSessionDidFinishEvents(forBackgroundURLSession session: URLSession) {
         deliver { manager in manager.finishBackgroundEvents() }
     }
@@ -162,7 +166,10 @@ final class DownloadSessionDelegate: NSObject, URLSessionDownloadDelegate, @unch
         _ application: UIApplication, handleEventsForBackgroundURLSession identifier: String,
         completionHandler: @escaping () -> Void
     ) {
-        guard identifier == DownloadManager.sessionID else { completionHandler(); return }
+        guard identifier == DownloadManager.sessionID else {
+            completionHandler()
+            return
+        }
         DownloadManager.shared.backgroundCompletion = completionHandler
         DownloadManager.shared.start()
     }

@@ -68,19 +68,13 @@ import Foundation
             try Task.checkCancellation()
             let episodes = try await fetchSeason(nextSeason)
             try Task.checkCancellation()
-            var seen = Set<Int>()
-            for candidate in episodes.sorted(by: {
-                if $0.episode != $1.episode { return ($0.episode ?? 0) < ($1.episode ?? 0) }
-                return $0.id < $1.id
-            }) {
-                guard candidate.season == nextSeason, let nextNumber = candidate.episode, nextNumber > 0,
-                    nextSeason > season || nextNumber > number,
-                    !candidate.id.isEmpty, candidate.id != current.id,
-                    seen.insert(nextNumber).inserted, !isWatched(candidate)
-                else { continue }
-                // Do not jump past an unaired episode into later episodes with missing dates.
-                guard hasAired(candidate, now: now) else { return nil }
-                return candidate
+            let found = firstUnwatched(
+                in: episodes, season: nextSeason, now: now,
+                where: { (nextSeason > season || $1 > number) && $0.id != current.id }, isWatched: isWatched)
+            switch found {
+            case .episode(let episode): return episode
+            case .notAired: return nil
+            case .none: continue
             }
         }
         return nil
@@ -98,19 +92,39 @@ import Foundation
             try Task.checkCancellation()
             let episodes = try await fetchSeason(season)
             try Task.checkCancellation()
-            var seen = Set<Int>()
-            for candidate in episodes.sorted(by: {
-                if $0.episode != $1.episode { return ($0.episode ?? 0) < ($1.episode ?? 0) }
-                return $0.id < $1.id
-            }) {
-                guard candidate.season == season, let number = candidate.episode, number > 0,
-                    !candidate.id.isEmpty, seen.insert(number).inserted, !isWatched(candidate)
-                else { continue }
-                guard hasAired(candidate, now: now) else { return nil }
-                return candidate
+            switch firstUnwatched(in: episodes, season: season, now: now, isWatched: isWatched) {
+            case .episode(let episode): return episode
+            case .notAired: return nil
+            case .none: continue
             }
         }
         return nil
+    }
+
+    private enum SeasonResult {
+        case episode(Episode)
+        /// The next one isn't out yet. Later episodes with missing dates must not be offered past it.
+        case notAired
+        case none
+    }
+
+    private static func firstUnwatched(
+        in episodes: [Episode], season: Int, now: Date,
+        where accepts: (Episode, Int) -> Bool = { _, _ in true },
+        isWatched: @MainActor (Episode) -> Bool
+    ) -> SeasonResult {
+        var seen = Set<Int>()
+        for candidate in episodes.sorted(by: {
+            if $0.episode != $1.episode { return ($0.episode ?? 0) < ($1.episode ?? 0) }
+            return $0.id < $1.id
+        }) {
+            guard candidate.season == season, let number = candidate.episode, number > 0,
+                !candidate.id.isEmpty, accepts(candidate, number), seen.insert(number).inserted,
+                !isWatched(candidate)
+            else { continue }
+            return hasAired(candidate, now: now) ? .episode(candidate) : .notAired
+        }
+        return .none
     }
 
     /// With `creditsStart` (from IntroDB), the next episode is offered when the credits begin;

@@ -1,8 +1,7 @@
-import AetherEngine
 import AVFoundation
+import AetherEngine
 import Combine
 import Observation
-import UIKit
 import VesperCore
 
 @MainActor @Observable
@@ -34,8 +33,12 @@ final class AetherPlaybackController {
     /// The picture is in a window on a display connected by cable (see ExternalDisplay).
     private(set) var showsOnExternalDisplay = false
 
+    /// Chapters marked in the file, for finding its intro and credits.
+    private(set) var chapters: [VideoChapter] = []
+
     @ObservationIgnored private(set) var engine: AetherEngine?
-    @ObservationIgnored private let url: URL
+    @ObservationIgnored private var url: URL
+    @ObservationIgnored private let reopen: (@MainActor () async throws -> URL)?
     /// Where the stream opens: the saved resume point, then where it was when it failed.
     @ObservationIgnored private var startPosition: Double
     /// The picture's view, kept so a failed stream can be opened again in it.
@@ -46,7 +49,7 @@ final class AetherPlaybackController {
     @ObservationIgnored private var scrobbleReporter = TraktPlaybackReporter()
     @ObservationIgnored private let onScrobble: (@MainActor (TraktScrobbleEvent) -> Void)?
     @ObservationIgnored private let onProgress: (@MainActor (PlaybackProgressUpdate) -> Void)?
-    @ObservationIgnored private let clock: () -> TimeInterval
+    private var clock: TimeInterval { ProcessInfo.processInfo.systemUptime }
     @ObservationIgnored private var subscriptions = Set<AnyCancellable>()
     @ObservationIgnored private var observers: [NSObjectProtocol] = []
     @ObservationIgnored private var externalPlaybackObservation: NSKeyValueObservation?
@@ -74,25 +77,31 @@ final class AetherPlaybackController {
     @ObservationIgnored private var resumesOnReturn = false
     /// A seek made while the stream was opening, applied once it has.
     @ObservationIgnored private var pendingSeek: Double?
-    private static let unplayable =
-        "This source could not be played. Try another source or an external player."
+    @ObservationIgnored private var openedAt: TimeInterval?
+    @ObservationIgnored private var startSteps = PlaybackStartDiagnostics()
+    /// How much of a video may be read to find its tracks. The engine's own 50 MB is spent in full on
+    /// films with picture-based subtitles, which say nothing about themselves until one appears.
+    private static let probeBytes: Int64 = 16 * 1024 * 1024
+    /// What went wrong last, so opening the stream again can work around it.
+    @ObservationIgnored private var failure = PlaybackFailure(nil)
+    @ObservationIgnored private var decoder = DecodePath.automatic
 
     init(
         url: URL, resumeSeconds: Double = 0, isLive: Bool = false,
         mediaInfo: PlaybackMediaInfo? = nil,
+        reopen: (@MainActor () async throws -> URL)? = nil,
         onProgress: (@MainActor (PlaybackProgressUpdate) -> Void)? = nil,
         onScrobble: (@MainActor (TraktScrobbleEvent) -> Void)? = nil,
-        restorePresentation: PlaybackRestoration? = nil,
-        clock: @escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }
+        restorePresentation: PlaybackRestoration? = nil
     ) {
         self.url = url
         startPosition = resumeSeconds.isFinite && resumeSeconds > 0 ? resumeSeconds : 0
         self.isLive = isLive
         self.mediaInfo = mediaInfo
+        self.reopen = reopen
         self.onProgress = onProgress
         self.onScrobble = onScrobble
         self.restorePresentation = restorePresentation
-        self.clock = clock
     }
 
     isolated deinit {
@@ -125,6 +134,7 @@ final class AetherPlaybackController {
             // decoded bitmap cues (PGS, DVB, DVD) instead of a minute either side of the playhead.
             engine.maximumSubtitleOffsetSeconds = 0
             engine.bind(view: surface)
+            engine.videoGravity = fillsScreen ? .resizeAspectFill : .resizeAspect
             try activateAudio()
             if let mediaInfo { nowPlaying = SystemNowPlaying(owner: self, media: mediaInfo, isLive: isLive) }
             engine.objectWillChange.debounce(for: .milliseconds(16), scheduler: RunLoop.main)
@@ -134,24 +144,44 @@ final class AetherPlaybackController {
             // The engine makes a new player for each load. Each is watched for AirPlay to a TV.
             engine.$currentAVPlayer.receive(on: RunLoop.main)
                 .sink { [weak self] player in self?.adoptPlayer(player) }.store(in: &subscriptions)
+            engine.$startupProgress.sink { [weak self] in self?.noteStart($0?.checkpoint) }
+                .store(in: &subscriptions)
             observeAudioSession()
             load(at: startPosition)
         } catch { fail("The Aether player could not start. Try again or choose an external player.") }
     }
 
-    /// Opens a failed stream again in this player, where it was, or at its resume point if it
-    /// never played. Returns false if the player can't, so the caller can start over instead.
+    /// Opens a failed stream again in this player from a fresh link, where it was, or at its resume
+    /// point if it never played. If the file was turned down, the other decoder is used. Returns false
+    /// if the player can't, so the caller can start over.
     func retry() -> Bool {
-        guard error != nil, !stopped, let surface else { return false }
+        guard error != nil, !stopped, surface != nil else { return false }
         if !isLive, timeline.elapsed > 1 { startPosition = timeline.elapsed }
         error = nil
         recovery = PlaybackRecovery()
         scrobbleReporter = TraktPlaybackReporter()
         pictureInPicture = NativePictureInPicture()
         wantsPlayback = true
+        loaded = false
         isBuffering = true
-        attach(to: surface)
-        return error == nil
+        decoder = failure.nextDecoder(after: decoder)
+        let delay = failure.retryDelay
+        failure = PlaybackFailure(nil)
+        loadTask = Task { [weak self] in
+            do {
+                try await Task.sleep(for: delay)
+                let fresh = try await self?.reopen?()
+                try Task.checkCancellation()
+                guard let self, let surface = self.surface else { return }
+                if let fresh { self.url = fresh }
+                self.attach(to: surface)
+                ExternalDisplay.shared.show(self)
+            } catch is CancellationError {} catch {
+                guard !Task.isCancelled else { return }
+                self?.fail(error.localizedDescription)
+            }
+        }
+        return true
     }
 
     private func activateAudio() throws {
@@ -159,6 +189,20 @@ final class AetherPlaybackController {
         try audio.setCategory(.playback, mode: .moviePlayback)
         try audio.setActive(true)
         audioSessionLease = PlaybackAudioOwnership.acquire()
+    }
+
+    /// Times each step of opening the video for the diagnostics, once per open.
+    private func noteStart(_ checkpoint: StartupCheckpoint?) {
+        guard let checkpoint, let openedAt else { return }
+        let now = Int((clock - openedAt) * 1000)
+        if checkpoint >= .sourceOpened, startSteps.connected == nil { startSteps.connected = now }
+        if checkpoint >= .streamsProbed, startSteps.probed == nil { startSteps.probed = now }
+        if checkpoint >= .sessionConstructed, startSteps.prepared == nil { startSteps.prepared = now }
+        guard checkpoint >= .presenting else { return }
+        startSteps.firstFrame = now
+        self.openedAt = nil
+        let steps = startSteps
+        Task { await DiagnosticRecorder.shared.recordStart(steps) }
     }
 
     /// Opens the stream at `position`. Restoring reopens the session the engine already had, keeping
@@ -171,15 +215,25 @@ final class AetherPlaybackController {
         hasEnded = false
         isBuffering = true
         progressReporter = PlaybackProgressReporter()
-        let url = url, isLive = isLive
+        openedAt = restoring ? nil : clock
+        startSteps = PlaybackStartDiagnostics()
+        let url = url, isLive = isLive, decoder = decoder
         loadTask = Task { [weak self] in
             do {
                 if restoring, engine.sessionReloadRefusal == nil {
                     try await engine.reloadAtCurrentPosition()
                 } else {
+                    var options = LoadOptions(isLive: isLive, autoplay: false)
+                    options.preferredDecodePath = decoder
+                    // Neither is shown here, and both are read from the server as playback starts.
+                    options.generatesBackgroundScrubPreviews = false
+                    options.skipsContainerAttachments = true
+                    if !isLive { options.probesize = Self.probeBytes }
+                    options.preferredAudioLanguages = [PlaybackLanguagePreferences.audio].compactMap { $0 }
+                    options.preferredSubtitleLanguages = [PlaybackLanguagePreferences.subtitles]
+                        .compactMap { $0 }
                     try await engine.load(
-                        url: url, startPosition: position > 0 ? position : nil,
-                        options: LoadOptions(isLive: isLive, autoplay: false))
+                        url: url, startPosition: position > 0 ? position : nil, options: options)
                 }
                 try Task.checkCancellation()
                 guard let self, !self.stopped else { return }
@@ -209,7 +263,7 @@ final class AetherPlaybackController {
                 if restoring || self.recovery.isRecovering {
                     self.recover()
                 } else {
-                    self.fail(Self.unplayable)
+                    self.failPlayback()
                 }
             }
         }
@@ -294,7 +348,10 @@ final class AetherPlaybackController {
 
     @ObservationIgnored private var downloadedSubtitles: [URL] = []
     func addSubtitle(url: URL, name: String, language: String) {
-        guard let engine, !stopped else { try? FileManager.default.removeItem(at: url); return }
+        guard let engine, !stopped else {
+            try? FileManager.default.removeItem(at: url)
+            return
+        }
         let track = engine.addExternalSubtitleTrack(
             ExternalSubtitleTrack(url: url, name: name, language: language))
         downloadedSubtitles.append(url)
@@ -523,6 +580,12 @@ final class AetherPlaybackController {
             let selected = engine.activeAudioTrackIndex.flatMap(Int32.init(exactly:)) ?? -1
             if selectedAudio != selected { selectedAudio = selected }
         }
+        let marked = engine.mediaChapters.map {
+            VideoChapter(
+                name: $0.name, startSeconds: $0.startSeconds, endSeconds: $0.startSeconds + $0.durationSeconds
+            )
+        }
+        if chapters != marked { chapters = marked }
         let subtitles = engine.subtitleTracks.compactMap(Self.track)
         if subtitleTracks != subtitles { subtitleTracks = subtitles }
         let subtitle = engine.activeSubtitleTrackIndex.flatMap(Int32.init(exactly:)) ?? -1
@@ -582,6 +645,14 @@ final class AetherPlaybackController {
                 self.nativeAudioOptions[id] = option
                 return PlaybackTrack(id: id, name: option.displayName)
             }
+            // The system plays this stream itself, so the engine can't pick its language.
+            if let language = PlaybackLanguagePreferences.audio,
+                let preferred = AVMediaSelectionGroup.mediaSelectionOptions(
+                    from: group.options, filteredAndSortedAccordingToPreferredLanguages: [language]
+                ).first
+            {
+                item.select(preferred, in: group)
+            }
             self.synchronize()
         }
     }
@@ -591,7 +662,7 @@ final class AetherPlaybackController {
             timeline.isSeekable, timeline.duration > 0, timeline.elapsed >= 5 || hasEnded
         else { return }
         if let update = progressReporter.checkpoint(
-            timeline: timeline, ended: hasEnded, force: force, now: clock())
+            timeline: timeline, ended: hasEnded, force: force, now: clock)
         {
             onProgress(update)
         }
@@ -616,7 +687,7 @@ final class AetherPlaybackController {
         guard recoveryTask == nil, !stopped, error == nil else { return }
         // A video carries on where it was; a live stream picks up wherever it is now.
         guard isLive || timeline.isSeekable, let delay = recovery.nextDelay() else {
-            fail(Self.unplayable)
+            failPlayback()
             return
         }
         loadTask?.cancel()
@@ -631,6 +702,12 @@ final class AetherPlaybackController {
             self.recoveryTask = nil
             self.load(at: self.isLive ? 0 : self.timeline.elapsed, restoring: true)
         }
+    }
+
+    /// Fails with the engine's own reason, read before the engine is let go.
+    private func failPlayback() {
+        failure = PlaybackFailure(engine?.errorInfo)
+        fail(failure.message)
     }
 
     private func fail(_ message: String) {

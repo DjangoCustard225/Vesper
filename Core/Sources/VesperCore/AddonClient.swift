@@ -1,4 +1,5 @@
 import Foundation
+
 #if canImport(FoundationNetworking)
 import FoundationNetworking
 #endif
@@ -30,6 +31,9 @@ public final class AddonClient: Sendable {
     }
 
     deinit { if ownsSession { session.invalidateAndCancel() } }
+
+    /// Sends the next requests over new connections.
+    public func renewConnections() async { await session.renewConnections() }
 
     public func clearCache() async throws {
         await metadataRequests.cancelAll()
@@ -137,5 +141,4 @@ public final class AddonClient: Sendable {
             manifest: addon.manifestURL, resource: "stream", type: type, id: videoID)
         return try await fetch(StreamResponse.self, from: url, operation: .streams).streams
     }
-
 }

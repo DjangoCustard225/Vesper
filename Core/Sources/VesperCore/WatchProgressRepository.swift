@@ -18,6 +18,7 @@ public struct WatchProgressRepository: Sendable {
         let version: Int
         let progress: WatchProgress
     }
+
     private struct Header: Decodable { let version: Int }
     public let url: URL
 
@@ -36,27 +37,32 @@ public struct WatchProgressRepository: Sendable {
     public static func decode(_ data: Data) throws -> WatchProgress {
         guard data.count <= 8 * 1024 * 1024 else { throw WatchProgressError.unreadable }
         let decoder = JSONDecoder()
-        guard let header = try? decoder.decode(Header.self, from: data) else {
+        let value = try? decoder.decode(Envelope.self, from: data)
+        // Reading the version alone goes through the whole file again, so it's done only when the rest
+        // didn't decode, to tell a newer version's file from a damaged one.
+        guard let version = value?.version ?? (try? decoder.decode(Header.self, from: data))?.version else {
             throw WatchProgressError.unreadable
         }
-        guard (1...3).contains(header.version) else { throw WatchProgressError.unsupportedVersion }
-        guard let value = try? decoder.decode(Envelope.self, from: data), value.progress.isValid else {
-            throw WatchProgressError.unreadable
-        }
+        guard (1...3).contains(version) else { throw WatchProgressError.unsupportedVersion }
+        guard let value, value.progress.isValid else { throw WatchProgressError.unreadable }
         return value.progress
     }
 
     private func read(_ url: URL) throws -> Data {
-        do { return try PersistenceIO.read(url, maximumBytes: 8 * 1024 * 1024) } catch PersistenceIO.ReadError
-            .tooLarge
-        { throw WatchProgressError.unreadable }
+        do {
+            return try PersistenceIO.read(url, maximumBytes: 8 * 1024 * 1024)
+        } catch PersistenceIO.ReadError.tooLarge {
+            throw WatchProgressError.unreadable
+        }
     }
 
     public func load() throws -> (state: WatchProgress, recovered: Bool) {
         let loaded = try loadStoredProgress()
         // Remove retired source selections without rotating or merging progress backups.
+        // Launch waits for this, so files are only decoded again if they mention one.
         for file in [url, backupURL] {
-            guard let data = try? read(file), let state = try? Self.decode(data),
+            guard let data = try? read(file), data.range(of: Data("\"lastStream\"".utf8)) != nil,
+                let state = try? Self.decode(data),
                 let envelope = try JSONSerialization.jsonObject(with: data) as? [String: Any],
                 let progress = envelope["progress"] as? [String: Any],
                 let records = progress["records"] as? [[String: Any]],
@@ -120,5 +126,4 @@ public struct WatchProgressRepository: Sendable {
         } catch let error as WatchProgressError { throw error } catch { throw WatchProgressError.writeFailed }
         return data
     }
-
 }

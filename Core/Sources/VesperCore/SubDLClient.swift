@@ -1,4 +1,5 @@
 import Foundation
+
 #if canImport(FoundationNetworking)
 import FoundationNetworking
 #endif
@@ -52,7 +53,9 @@ public actor SubDLClient {
         self.key = key.trimmingCharacters(in: .whitespacesAndNewlines)
         ownsSession = session == nil
         let session =
-            session ?? URLSession(configuration: .ephemeral, delegate: SubDLRedirects(), delegateQueue: nil)
+            session
+            ?? URLSession(
+                configuration: .ephemeral, delegate: RedirectGuard(allows: Self.allowed), delegateQueue: nil)
         self.session = session
         transport = HTTPTransport(session: session, requestTimeout: 30)
     }
@@ -169,21 +172,6 @@ public actor SubDLClient {
             language: "en")
     }
 
-    /// Subtitles are handed to the player as files; drop any left from earlier sessions.
-    public static func removeOldDownloads(olderThan age: TimeInterval = 86_400, now: Date = Date()) {
-        let manager = FileManager.default
-        let directory = manager.temporaryDirectory.appendingPathComponent("VesperSubDL", isDirectory: true)
-        guard
-            let files = try? manager.contentsOfDirectory(
-                at: directory, includingPropertiesForKeys: [.contentModificationDateKey])
-        else { return }
-        for file in files {
-            let modified = (try? file.resourceValues(forKeys: [.contentModificationDateKey]))?
-                .contentModificationDate
-            if let modified, now.timeIntervalSince(modified) > age { try? manager.removeItem(at: file) }
-        }
-    }
-
     public func download(_ subtitle: SubDLSubtitle) async throws -> URL {
         let download = try await fetch(subtitle.url, limit: 8 * 1024 * 1024)
         let data =
@@ -198,10 +186,10 @@ public actor SubDLClient {
         let ext =
             text.contains("[Events]")
             ? "ass" : text.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("WEBVTT") ? "vtt" : "srt"
-        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(
-            "VesperSubDL", isDirectory: true)
+        let directory = FileManager.default.temporaryDirectory.appending(
+            path: "VesperSubDL", directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        let url = directory.appendingPathComponent(UUID().uuidString).appendingPathExtension(ext)
+        let url = directory.appending(path: UUID().uuidString).appendingPathExtension(ext)
         try Task.checkCancellation()
         try Data(text.utf8).write(to: url, options: .atomic)
         return url
@@ -223,14 +211,5 @@ public actor SubDLClient {
     static func allowed(_ url: URL) -> Bool {
         url.scheme == "https" && ["api.subdl.com", "dl.subdl.com"].contains(url.host?.lowercased() ?? "")
             && url.user == nil && url.password == nil && (url.port == nil || url.port == 443)
-    }
-}
-
-private final class SubDLRedirects: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
-    func urlSession(
-        _ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
-        newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void
-    ) {
-        completionHandler(request.url.map(SubDLClient.allowed) == true ? request : nil)
     }
 }

@@ -1,5 +1,5 @@
-import AetherEngine
 import AVKit
+import AetherEngine
 import Observation
 import UIKit
 import VesperCore
@@ -106,6 +106,41 @@ final class NativePictureInPicture: NSObject {
                 }
             }
         }
+    }
+
+    static var isSupported: Bool { AVPictureInPictureController.isPictureInPictureSupported() }
+
+    /// The player's own button. It only goes to the Home Screen: iOS then moves the video into its window
+    /// on the way, exactly as when swiping up. Starting the window first would leave the player behind it
+    /// empty for a moment.
+    func leaveForHomeScreen() {
+        guard !invalidating, state == .inactive, controller?.isPictureInPicturePossible == true,
+            let owner, !owner.hasEnded, owner.error == nil, !owner.externalPlaybackActive
+        else { return }
+        if owner.isPlaying {
+            goToHomeScreen()
+            return
+        }
+        // iOS does this only for a video that is playing.
+        owner.togglePlayback()
+        Task { [weak self] in
+            for _ in 0..<20 {
+                try? await Task.sleep(for: .milliseconds(100))
+                guard let self, !self.invalidating, self.state == .inactive else { return }
+                guard self.controller?.canStartPictureInPictureAutomaticallyFromInline == true else {
+                    continue
+                }
+                self.goToHomeScreen()
+                return
+            }
+        }
+    }
+
+    /// There is no public call for this; it is what the system runs for the Home gesture.
+    private func goToHomeScreen() {
+        let suspend = NSSelectorFromString("suspend")
+        guard UIApplication.shared.responds(to: suspend) else { return }
+        UIApplication.shared.perform(suspend)
     }
 
     func enteredForeground() {

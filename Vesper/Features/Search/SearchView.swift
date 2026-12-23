@@ -2,17 +2,22 @@ import SwiftUI
 import VesperCore
 
 struct SearchView: View {
-    let onSelect: (MediaItem) -> Void
-    /// Text to search for straight away, from a Siri or Shortcuts request.
-    var initialQuery = ""
     @Environment(AppStore.self) private var store
-    @Environment(\.dismiss) private var dismiss
-    @FocusState private var queryFocused: Bool
-    @State private var didFocusSearch = false
-    @State private var query = ""
+    @State private var query: String
     @State private var model = SearchController()
+    @State private var home = SearchHomeModel()
+    @State private var searched: ContentRequestID<String>?
+    /// The search field has been tapped.
+    @State private var searching = false
     @State private var filter = "all"
-    @State private var recent = RecentSearches.load()
+    @State private var recent = AppPreferenceStorage.recentSearches()
+    @Environment(\.horizontalSizeClass) private var sizeClass
+    @State private var selectedDetail: MediaItem?
+
+    /// `initialQuery` is searched for straight away, from a Siri or Shortcuts request.
+    init(initialQuery: String = "") {
+        _query = State(initialValue: initialQuery)
+    }
 
     private var trimmed: String { query.trimmingCharacters(in: .whitespacesAndNewlines) }
 
@@ -23,55 +28,28 @@ struct SearchView: View {
     private var filtered: [MediaItem] { model.items.filter { filter == "all" || $0.type == filter } }
 
     var body: some View {
-        ScrollView {
-            VStack(spacing: 0) {
-                searchHeader
-                searchResults
+        ScrollView { searchResults }
+            .scrollDismissesKeyboard(.interactively)
+            .appBackground().navigationTitle("Search").toolbarTitleDisplayMode(.inlineLarge)
+            .searchable(
+                text: $query, isPresented: $searching,
+                // On a phone iOS would otherwise hide the field until the page is pulled down.
+                placement: sizeClass == .compact ? .navigationBarDrawer(displayMode: .always) : .automatic,
+                prompt: "Shows and Movies"
+            )
+            .textInputAutocapitalization(.words).autocorrectionDisabled()
+            .onChange(of: recent) { _, recent in AppPreferenceStorage.save(recent) }
+            .navigationDestination(item: $selectedDetail) {
+                DetailView(item: $0)
             }
-        }.appScrollEdges().scrollDismissesKeyboard(.interactively)
-            .appBackground().navigationTitle("")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar(.visible, for: .navigationBar)
-            .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button(role: .close) { dismiss() }
-                }
+            // Not tied to the page being on screen, so results are still there, and still arriving,
+            // on the way back from a title or another tab.
+            .onChange(of: searchKey, initial: true) { _, key in
+                guard searched != key else { return }
+                searched = key
+                filter = "all"
+                Task { await model.search(trimmed, using: providers(for: trimmed)) }
             }
-            .task {
-                guard !didFocusSearch else { return }
-                didFocusSearch = true
-                let initial = initialQuery.trimmingCharacters(in: .whitespacesAndNewlines)
-                if !initial.isEmpty {
-                    query = initial
-                    recent = RecentSearches.add(initial)
-                    return
-                }
-                await Task.yield()
-                guard !Task.isCancelled else { return }
-                queryFocused = true
-            }
-            .task(id: searchKey) {
-                await model.search(trimmed, using: providers(for: trimmed))
-            }
-            .onDisappear { model.cancel() }
-    }
-
-    private var searchHeader: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            Text("Search").font(.largeTitle.bold()).accessibilityAddTraits(.isHeader)
-                .padding(.horizontal, 20).padding(.top, 6).padding(.bottom, 2)
-            HStack(spacing: 10) {
-                Image(systemName: "magnifyingglass").foregroundStyle(.secondary).accessibilityHidden(true)
-                TextField("Search for movies and shows", text: $query)
-                    .textFieldStyle(.plain).textInputAutocapitalization(.never).autocorrectionDisabled()
-                    .submitLabel(.search).focused($queryFocused)
-                    .onSubmit {
-                        queryFocused = false
-                        if !trimmed.isEmpty { recent = RecentSearches.add(trimmed) }
-                    }
-            }.padding(.horizontal, 16).padding(.vertical, 14)
-                .glassEffect(.regular, in: Capsule()).padding(.horizontal, 20).padding(.vertical, 10)
-        }.frame(maxWidth: 1100).frame(maxWidth: .infinity)
     }
 
     /// TMDB or an add-on with a search catalog. Without either, say so instead of failing every search.
@@ -86,10 +64,15 @@ struct SearchView: View {
                 ContentUnavailableView(
                     "Search isn’t set up", systemImage: "magnifyingglass",
                     description: Text("Connect TMDB in Settings, or install an add-on that can search."))
+            } else if trimmed.isEmpty, searching, !recent.items.isEmpty {
+                RecentSearchesList(recent: $recent, open: open)
             } else if trimmed.isEmpty {
-                if !recent.isEmpty { recentSearches }
+                if store.tmdbCredential != nil { SearchHome(model: home) }
             } else {
-                MediaTypePicker(selection: $filter)
+                // Only worth choosing between when there is some of each.
+                if Set(model.items.map(\.type)).isSuperset(of: ["movie", "series"]) {
+                    MediaTypePicker(selection: $filter)
+                }
                 if model.loading || (filtered.isEmpty && model.searchingProviders) {
                     if filtered.isEmpty { SkeletonGrid() } else { ProgressView().padding(.vertical, 20) }
                 }
@@ -97,8 +80,7 @@ struct SearchView: View {
                     MediaGrid(
                         items: filtered, onNearEnd: requestNextPage,
                         onSelect: { item in
-                            recent = RecentSearches.add(trimmed)
-                            onSelect(item)
+                            open(item)
                         }
                     )
                     // The top results are the likeliest to be opened.
@@ -146,59 +128,20 @@ struct SearchView: View {
         return SearchProviders(tmdb: tmdb, addons: addons)
     }
 
-    private var recentSearches: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            HStack {
-                Text("Recent Searches").font(.title3.bold()).accessibilityAddTraits(.isHeader)
-                Spacer()
-                Button("Clear") {
-                    Haptics.play(.light)
-                    recent = RecentSearches.clear()
-                }.font(.subheadline).foregroundStyle(.secondary)
-            }.padding(.bottom, 6)
-            ForEach(recent, id: \.self) { term in
-                Button {
-                    query = term
-                    queryFocused = false
-                    recent = RecentSearches.add(term)
-                } label: {
-                    HStack(spacing: 12) {
-                        Image(systemName: "clock.arrow.circlepath").foregroundStyle(.secondary)
-                            .accessibilityHidden(true)
-                        Text(term).foregroundStyle(.primary).lineLimit(1)
-                        Spacer()
-                    }.padding(.vertical, 12).contentShape(Rectangle())
-                }.buttonStyle(.plain).accessibilityHint("Searches again")
-                if term != recent.last { Divider() }
-            }
-        }.frame(maxWidth: .infinity, alignment: .leading)
+    private func open(_ item: MediaItem) {
+        recent.add(item)
+        selectedDetail = item
+        guard item.genres == nil else { return }
+        Task {
+            guard let details = try? await store.enrichedMetadata(for: item),
+                let genre = details.applying(to: item).genres?.first
+            else { return }
+            recent.note(genre: genre, for: item)
+        }
     }
 
     private func requestNextPage() {
         guard model.hasMore, !model.loading, !model.loadingMore, model.pageError == nil else { return }
         Task { await model.loadMore() }
-    }
-}
-
-/// The last few searches, newest first, kept on this device only.
-enum RecentSearches {
-    private static let key = "recentSearches"
-    private static let limit = 8
-
-    static func load() -> [String] { UserDefaults.standard.stringArray(forKey: key) ?? [] }
-
-    /// Moves `term` to the front, ignoring case, and returns the new list.
-    @discardableResult static func add(_ term: String) -> [String] {
-        let term = term.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !term.isEmpty else { return load() }
-        let terms = Array(
-            ([term] + load().filter { $0.caseInsensitiveCompare(term) != .orderedSame }).prefix(limit))
-        UserDefaults.standard.set(terms, forKey: key)
-        return terms
-    }
-
-    static func clear() -> [String] {
-        UserDefaults.standard.removeObject(forKey: key)
-        return []
     }
 }

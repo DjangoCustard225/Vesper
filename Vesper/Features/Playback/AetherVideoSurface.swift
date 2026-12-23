@@ -6,6 +6,11 @@ struct AetherVideoSurface: View {
     let controller: AetherPlaybackController
     /// The view on an external screen, which the external display binds itself. Nil on this device.
     var externalSurface: AetherPlayerView?
+    /// How much of the bottom the player's controls cover. Subtitles in there fade meanwhile.
+    var controlsHeight: CGFloat = 0
+    /// Where written subtitles always sit, above the bottom.
+    var subtitleBottom: CGFloat = 28
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     /// Subtitles go wherever the picture is.
     private var showsSubtitles: Bool {
@@ -27,8 +32,12 @@ struct AetherVideoSurface: View {
                         if case .image(let subtitle) = cue.body {
                             let rect = subtitleRect(subtitle, size: geometry.size)
                             Image(decorative: subtitle.cgImage, scale: 1).resizable()
-                                .frame(width: rect.width, height: rect.height).position(
-                                    x: rect.midX, y: rect.midY)
+                                .frame(width: rect.width, height: rect.height)
+                                .position(x: rect.midX, y: rect.midY)
+                                // Signs higher up stay.
+                                .opacity(
+                                    controlsHeight > 0 && rect.maxY > geometry.size.height - controlsHeight
+                                        ? 0 : 1)
                         }
                     }
                     if !text.isEmpty {
@@ -42,10 +51,13 @@ struct AetherVideoSurface: View {
                             )
                             .foregroundStyle(.white).padding(.horizontal, 8).padding(.vertical, 4)
                             .background(.black.opacity(0.5), in: RoundedRectangle(cornerRadius: 6))
-                            .padding(.horizontal, 42).padding(.bottom, 28)
+                            .padding(.horizontal, 42)
+                            .padding(.bottom, subtitleBottom)
+                            .opacity(controlsHeight > subtitleBottom ? 0 : 1)
                         }.frame(maxWidth: .infinity, maxHeight: .infinity)
                     }
                 }.allowsHitTesting(false)
+                    .animation(reduceMotion ? nil : .easeOut(duration: 0.2), value: controlsHeight)
             }
         }
     }

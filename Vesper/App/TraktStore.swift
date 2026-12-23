@@ -19,7 +19,10 @@ final class TraktStore {
     var scrobbling: Bool {
         didSet {
             UserDefaults.standard.set(scrobbling, forKey: "traktScrobbling")
-            if !scrobbling { scrobbleDelivery.cancel(); scrobbleError = nil }
+            if !scrobbling {
+                scrobbleDelivery.cancel()
+                scrobbleError = nil
+            }
         }
     }
     @ObservationIgnored private let client: TraktClient
@@ -50,19 +53,18 @@ final class TraktStore {
 
     var connectionRevision: UUID { generation }
 
-    init() {
-        FreshInstall.signOutOfTrackingIfNeeded()
+    init(keychain: SecureStorage.Snapshot) {
         syncHistory = UserDefaults.standard.object(forKey: "traktSyncHistory") as? Bool ?? true
         scrobbling = UserDefaults.standard.object(forKey: "traktScrobbling") as? Bool ?? true
         let repository = TraktStateRepository(
-            url: LibraryStorage.url.deletingLastPathComponent().appendingPathComponent("trakt-sync.json"))
+            url: LibraryStorage.url.deletingLastPathComponent().appending(path: "trakt-sync.json"))
         self.repository = repository
         do { state = try repository.load() } catch {
             writable = false
             self.error = error.localizedDescription
         }
         var tokens: TraktTokens?
-        do { tokens = try SecureStorage.load(.traktTokens) } catch { tokensUnreadable = true }
+        do { tokens = try keychain.load(.traktTokens) } catch { tokensUnreadable = true }
         isConnected = tokens != nil
         client = TraktClient(tokens: tokens) { value in
             if let value {
@@ -84,7 +86,11 @@ final class TraktStore {
         isAuthorizing = true
         let revision = generation
         authorizationTask = Task {
-            defer { self.isAuthorizing = false; self.deviceCode = nil; self.authorizationTask = nil }
+            defer {
+                self.isAuthorizing = false
+                self.deviceCode = nil
+                self.authorizationTask = nil
+            }
             do {
                 if isConnected {
                     try await client.disconnect()
@@ -145,6 +151,11 @@ final class TraktStore {
         let tokens: TraktTokens?
         do { tokens = try SecureStorage.load(.traktTokens) } catch { return }
         tokensUnreadable = false
+        if !writable, let saved = try? repository.load() {
+            state = saved
+            writable = true
+            error = nil
+        }
         guard let tokens, !isConnected else { return }
         await client.adopt(tokens)
         isConnected = true
@@ -217,6 +228,8 @@ final class TraktStore {
 
     func suspend() {
         active = false
+        // A retry that was still to come is made on return instead.
+        if retryTask != nil { nextAttempt = .distantPast }
         retryTask?.cancel()
         retryTask = nil
     }
@@ -260,7 +273,10 @@ final class TraktStore {
     func synchronize(history: WatchProgressController, force: Bool = false) async {
         guard enabled, isConnected, !needsReconnect, writable else { return }
         guard Date() >= rateLimitedUntil else { return }
-        if let syncTask { await syncTask.task.value; return }
+        if let syncTask {
+            await syncTask.task.value
+            return
+        }
         guard force || Date() >= nextAttempt else { return }
         let revision = generation, id = UUID()
         let task = Task { [self] in
@@ -315,6 +331,7 @@ final class TraktStore {
                     unmatched.isEmpty
                     ? nil : "Some titles couldn’t be matched to Trakt. Review your unsent changes."
                 retryDelay = 15
+                retryTask = nil
                 nextAttempt = Date().addingTimeInterval(60)
             } catch is CancellationError {} catch {
                 guard generation == revision else { return }
@@ -376,17 +393,24 @@ final class TraktStore {
             delay = seconds
             rateLimitedUntil = Date().addingTimeInterval(seconds)
         } else {
-            delay = retryDelay; retryDelay = min(300, retryDelay * 2)
+            delay = retryDelay
+            retryDelay = min(300, retryDelay * 2)
         }
         nextAttempt = Date().addingTimeInterval(delay)
         guard active else { return }
         retryTask?.cancel()
         retryTask = Task { [weak self] in
-            do { try await Task.sleep(for: .seconds(delay)); try Task.checkCancellation() } catch { return }
+            do {
+                try await Task.sleep(for: .seconds(delay))
+                try Task.checkCancellation()
+            } catch { return }
             guard let self, self.active else { return }
             await self.synchronize(history: history, force: true)
         }
     }
+
+    /// Waits until every playback update has been sent or given up on.
+    func flushScrobbles() async { await scrobbleDelivery.flush() }
 
     func receive(
         _ event: TraktScrobbleEvent, media: MediaItem, videoID: String, history: WatchProgressController
@@ -401,7 +425,10 @@ final class TraktStore {
                 var proposed = state
                 try proposed.enqueue(change)
                 try commit(proposed)
-            } catch { scrobbleError = error.localizedDescription; return }
+            } catch {
+                scrobbleError = error.localizedDescription
+                return
+            }
         }
         scrobbleDelivery.submit(event) { [weak self] in
             guard let self, self.generation == revision, self.enabled, self.isConnected, self.scrobbling,

@@ -6,8 +6,8 @@ enum TrackingService: String, CaseIterable, Identifiable {
     var id: String { rawValue }
     var title: String {
         switch self {
-        case .none: "None";
-        case .trakt: "Trakt";
+        case .none: "None"
+        case .trakt: "Trakt"
         case .simkl: "SIMKL"
         }
     }

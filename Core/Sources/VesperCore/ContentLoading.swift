@@ -125,7 +125,9 @@ public final class CatalogController {
                     guard !Task.isCancelled, self.generation == current else { return }
                     self.pages[cursor] = page
                     self.rebuild()
-                } catch { /* A failed revalidation must not hide loaded pages. */  }
+                } catch {
+                    // A failed revalidation must not hide loaded pages.
+                }
             }
             guard self.generation == current else { return }
             self.refreshing = nil

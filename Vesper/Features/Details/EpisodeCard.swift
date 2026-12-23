@@ -37,6 +37,7 @@ struct EpisodeShelf: View {
                         chooseOnline: chooseOnline.map { action in { action(episode) } },
                         download: download.map { action in { action(episode) } }
                     )
+                    .shelfScrollMotion()
                     .id(episode.id)
                     .onScrollVisibilityChange(threshold: 0.01) { active in
                         prefetch.visibility(active, key: "episode:" + episode.id, items: artworkItems)
@@ -116,6 +117,7 @@ struct EpisodeCard: View {
             aspect: cardWidth / max(cardHeight, 1), fade: (top, top + 0.25 * strip / max(cardHeight, 1)),
             saturation: 1.2, dim: 0.25)
     }
+
     private var downloaded: Bool {
         // The completed-title check only changes when a download finishes, so a show with nothing
         // downloaded doesn't redraw its episodes as other downloads save their progress.
@@ -139,18 +141,13 @@ struct EpisodeCard: View {
         }
         if let download {
             actions.append(
-                TitlePreviewAction(title: "Download", systemImage: "arrow.down.circle", perform: download))
+                TitlePreviewAction(
+                    title: downloaded ? "Show Download" : "Download",
+                    systemImage: downloaded ? "arrow.down.circle.fill" : "arrow.down.circle",
+                    perform: download))
         }
         if WatchProgress.supports(media), media.type == "series" {
-            let watched = watched
-            actions.append(
-                TitlePreviewAction(
-                    title: watched ? "Mark as Unwatched" : "Mark as Watched",
-                    systemImage: watched ? "circle" : "checkmark.circle"
-                ) {
-                    Haptics.play(watched ? .light : .success)
-                    store.setWatched(!watched, for: media, episode: episode)
-                })
+            actions.append(.toggleWatched(watched) { store.setWatched($0, for: media, episode: episode) })
         }
         if let overview = episode.overview, !overview.isEmpty {
             actions.append(
@@ -270,13 +267,8 @@ private struct EpisodeDownloadBadge: View {
     let downloaded: Bool
 
     private var downloading: DownloadRecord? {
-        store.downloads.records.first { record in
-            guard record.phase != .completed else { return false }
-            // The playback match only counts finished files; ask it about this one as if finished.
-            var candidate = record
-            candidate.phase = .completed
-            return DownloadPlayback.matches(candidate, media: media, videoID: episode.id, episode: episode)
-        }
+        let record = store.downloads.record(for: media, video: VideoSelection(episode: episode))
+        return record?.phase == .completed ? nil : record
     }
 
     var body: some View {

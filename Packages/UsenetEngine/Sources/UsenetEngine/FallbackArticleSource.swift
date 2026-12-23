@@ -1,4 +1,5 @@
 import Foundation
+import UsenetWire
 
 /// Tries providers in configured order without turning missing articles into playable bytes.
 public actor FallbackArticleSource: ArticleSource {
@@ -53,6 +54,7 @@ public actor FallbackArticleSource: ArticleSource {
     public var connectionLimit: Int {
         get async { await (sources.first as? NNTPPool)?.connectionLimit ?? 0 }
     }
+
     /// Backups are only used on failure, so only the primary provider is warmed.
     public func warm(_ connections: Int) async {
         guard !stopped else { return }

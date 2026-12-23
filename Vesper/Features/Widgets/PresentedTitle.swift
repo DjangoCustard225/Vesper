@@ -1,7 +1,7 @@
 import Foundation
 import VesperCore
 
-/// A title page shown over the tabs, from Search or from a widget link.
+/// A title page shown over the tabs, from Spotlight or a widget link.
 struct PresentedTitle: Identifiable {
     let id = UUID()
     let item: MediaItem

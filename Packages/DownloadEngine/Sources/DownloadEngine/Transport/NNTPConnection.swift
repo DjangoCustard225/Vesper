@@ -11,6 +11,7 @@
 //
 
 import Foundation
+import UsenetWire
 
 protocol DownloadConnection: Sendable {
     func open() async throws
@@ -36,7 +37,6 @@ actor NNTPConnection: DownloadConnection {
     private var framer = LineFramer()
     private var lineQueue: [Data] = []
     private var lineCursor = 0
-    private(set) var isClosed = false
     /// Shared across the job's connections so the cap throttles aggregate throughput.
     private let rateLimiter: RateLimiter?
 
@@ -60,7 +60,10 @@ actor NNTPConnection: DownloadConnection {
                         throw NNTPError.timeout
                     }
                     defer { group.cancelAll() }
-                    do { try await group.next() } catch { close(); throw error }
+                    do { try await group.next() } catch {
+                        close()
+                        throw error
+                    }
                 }
             } onCancel: {
                 Task { await self.close() }
@@ -124,7 +127,6 @@ actor NNTPConnection: DownloadConnection {
 
     /// Cancel the socket. Safe to call while a `fetchBody` read is in flight — it unblocks it.
     func close() {
-        isClosed = true
         connection?.cancel()
         connection = nil
     }
@@ -289,6 +291,7 @@ actor NNTPConnection: DownloadConnection {
     func open() throws {
         throw NNTPError.connectionFailed("Network.framework is unavailable on this platform")
     }
+
     func close() {}
     func fetchBody(messageID: String) throws -> [Data] { throw NNTPError.notConnected }
     static func isValidMessageID(_ id: String) -> Bool {

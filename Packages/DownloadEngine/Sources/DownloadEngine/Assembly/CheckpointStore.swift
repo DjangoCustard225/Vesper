@@ -32,6 +32,7 @@ public struct Checkpoint: Codable, Sendable {
     private enum CodingKeys: String, CodingKey {
         case jobID, completedSegmentIDs, missingSegmentIDs, finalizedFilenames, decodedSizes
     }
+
     public init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
         jobID = try values.decode(String.self, forKey: .jobID)
@@ -54,7 +55,7 @@ actor CheckpointStore {
     private static let maxStaleness: Duration = .seconds(10)
 
     init(directory: URL, jobID: String) {
-        self.url = directory.appendingPathComponent("checkpoint.json")
+        self.url = directory.appending(path: "checkpoint.json")
     }
 
     func load() -> Checkpoint? {

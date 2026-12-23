@@ -1,40 +1,18 @@
-import AVFAudio
-import MediaPlayer
 import SwiftUI
 import UIKit
 
-struct PlayerHoldCapture: UIViewRepresentable {
-    let enabled: Bool
-    let excludedFrames: [CGRect]
-    let holdChanged: (Bool) -> Void
-
-    func makeUIView(context: Context) -> PlayerHoldCaptureView {
-        let view = PlayerHoldCaptureView(frame: .zero)
-        view.configure(self)
-        return view
-    }
-
-    func updateUIView(_ view: PlayerHoldCaptureView, context: Context) { view.configure(self) }
-
-    static func dismantleUIView(_ view: PlayerHoldCaptureView, coordinator: ()) { view.detach() }
-}
-
-@MainActor final class PlayerHoldCaptureView: UIView, UIGestureRecognizerDelegate {
-    private let hold = UILongPressGestureRecognizer()
-    private weak var installedWindow: UIWindow?
+/// Puts a gesture on the window, so it works over the whole player without covering its controls.
+@MainActor class PlayerGestureCaptureView: UIView, UIGestureRecognizerDelegate {
+    private let recognizer: UIGestureRecognizer
+    private(set) weak var installedWindow: UIWindow?
     private weak var playerView: UIView?
-    private var excludedFrames: [CGRect] = []
-    private var holdChanged: ((Bool) -> Void)?
-    private var holding = false
+    var excludedFrames: [CGRect] = []
 
-    override init(frame: CGRect) {
-        super.init(frame: frame)
+    init(recognizer: UIGestureRecognizer) {
+        self.recognizer = recognizer
+        super.init(frame: .zero)
         isUserInteractionEnabled = false
-        hold.minimumPressDuration = 0.25
-        hold.allowableMovement = 20
-        hold.numberOfTouchesRequired = 1
-        hold.delegate = self
-        hold.addTarget(self, action: #selector(handleHold(_:)))
+        recognizer.delegate = self
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
@@ -52,24 +30,75 @@ struct PlayerHoldCapture: UIViewRepresentable {
             }
             responder = current.next
         }
-        window?.addGestureRecognizer(hold)
+        window?.addGestureRecognizer(recognizer)
     }
 
-    func configure(_ capture: PlayerHoldCapture) {
-        excludedFrames = capture.excludedFrames
-        holdChanged = capture.holdChanged
-        if !capture.enabled { finishHold() }
-        hold.isEnabled = capture.enabled
-    }
+    /// Finishes the gesture if it's under way.
+    func finish() {}
 
     func detach() {
-        finishHold()
-        installedWindow?.removeGestureRecognizer(hold)
+        finish()
+        installedWindow?.removeGestureRecognizer(recognizer)
         installedWindow = nil
         playerView = nil
     }
 
-    private func finishHold() {
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+        guard let playerView, let touchedView = touch.view, touchedView.isDescendant(of: playerView) else {
+            return false
+        }
+        // SwiftUI buttons and the timeline can share their hosting UIView. Test
+        // their actual frames as well as UIKit controls before claiming a touch.
+        let point = touch.location(in: touch.window)
+        guard !excludedFrames.contains(where: { $0.contains(point) }) else { return false }
+        var view: UIView? = touchedView
+        while let current = view {
+            if current is UIControl || current is UIScrollView { return false }
+            view = current.superview
+        }
+        return true
+    }
+}
+
+struct PlayerHoldCapture: UIViewRepresentable {
+    let enabled: Bool
+    let excludedFrames: [CGRect]
+    let holdChanged: (Bool) -> Void
+
+    func makeUIView(context: Context) -> PlayerHoldCaptureView {
+        let view = PlayerHoldCaptureView()
+        view.configure(self)
+        return view
+    }
+
+    func updateUIView(_ view: PlayerHoldCaptureView, context: Context) { view.configure(self) }
+
+    static func dismantleUIView(_ view: PlayerHoldCaptureView, coordinator: ()) { view.detach() }
+}
+
+@MainActor final class PlayerHoldCaptureView: PlayerGestureCaptureView {
+    private let hold = UILongPressGestureRecognizer()
+    private var holdChanged: ((Bool) -> Void)?
+    private var holding = false
+
+    init() {
+        super.init(recognizer: hold)
+        hold.minimumPressDuration = 0.25
+        hold.allowableMovement = 20
+        hold.numberOfTouchesRequired = 1
+        hold.addTarget(self, action: #selector(handleHold(_:)))
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    func configure(_ capture: PlayerHoldCapture) {
+        excludedFrames = capture.excludedFrames
+        holdChanged = capture.holdChanged
+        if !capture.enabled { finish() }
+        hold.isEnabled = capture.enabled
+    }
+
+    override func finish() {
         guard holding else { return }
         holding = false
         holdChanged?(false)
@@ -80,98 +109,10 @@ struct PlayerHoldCapture: UIViewRepresentable {
         case .began:
             holding = true
             holdChanged?(true)
-        case .ended, .cancelled, .failed: finishHold()
+        case .ended, .cancelled, .failed: finish()
         default: break
         }
     }
-
-    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
-        guard let playerView, let touchedView = touch.view,
-            touchedView.isDescendant(of: playerView)
-        else { return false }
-        return allowsPlayerGestureTouch(touch, excluding: excludedFrames)
-    }
-}
-
-enum PlayerSwipeSide { case brightness, volume }
-
-@MainActor final class PlayerSystemAdjustments {
-    let volumeView: MPVolumeView = {
-        let view = MPVolumeView()
-        view.showsVolumeSlider = true
-        return view
-    }()
-
-    private weak var brightnessScreen: UIScreen?
-    private var previousBrightness: CGFloat?
-    private var lastGestureBrightness: CGFloat?
-    private var gestureStart: CGFloat = 0
-    /// Whether the last adjustment sat at 0% or 100%, so reaching a limit plays one haptic.
-    private var atLimit = false
-
-    func begin(_ side: PlayerSwipeSide) {
-        defer { atLimit = gestureStart <= 0 || gestureStart >= 1 }
-        switch side {
-        case .brightness:
-            guard let screen = volumeView.window?.windowScene?.screen else { return }
-            brightnessScreen = screen
-            let current = screen.brightness
-            if previousBrightness == nil { previousBrightness = current }
-            gestureStart = current
-        case .volume:
-            volumeView.layoutIfNeeded()
-            gestureStart =
-                volumeSlider().map { CGFloat($0.value) }
-                ?? CGFloat(AVAudioSession.sharedInstance().outputVolume)
-        }
-    }
-
-    func adjust(_ side: PlayerSwipeSide, fraction: CGFloat) {
-        let value = min(1, max(0, gestureStart + fraction))
-        let limit = value == 0 || value == 1
-        if limit, !atLimit { Haptics.play(.limit) }
-        atLimit = limit
-        switch side {
-        case .brightness:
-            guard let brightnessScreen else { return }
-            brightnessScreen.brightness = value
-            lastGestureBrightness = value
-        case .volume:
-            guard let slider = volumeSlider() else { return }
-            slider.setValue(Float(value), animated: false)
-            slider.sendActions(for: .valueChanged)
-        }
-    }
-
-    func restoreBrightness() {
-        defer {
-            previousBrightness = nil
-            lastGestureBrightness = nil
-        }
-        guard let brightnessScreen, let previousBrightness, let lastGestureBrightness,
-            abs(brightnessScreen.brightness - lastGestureBrightness) < 0.01
-        else { return }
-        brightnessScreen.brightness = previousBrightness
-    }
-
-    private func volumeSlider() -> UISlider? {
-        func find(in view: UIView) -> UISlider? {
-            if let slider = view as? UISlider { return slider }
-            for subview in view.subviews {
-                if let slider = find(in: subview) { return slider }
-            }
-            return nil
-        }
-        return find(in: volumeView)
-    }
-}
-
-struct SystemVolumeAttachment: UIViewRepresentable {
-    let adjustments: PlayerSystemAdjustments
-
-    func makeUIView(context: Context) -> MPVolumeView { adjustments.volumeView }
-
-    func updateUIView(_ view: MPVolumeView, context: Context) {}
 }
 
 struct PlayerAdjustmentCapture: UIViewRepresentable {
@@ -183,7 +124,7 @@ struct PlayerAdjustmentCapture: UIViewRepresentable {
     let ended: () -> Void
 
     func makeUIView(context: Context) -> PlayerAdjustmentCaptureView {
-        let view = PlayerAdjustmentCaptureView(frame: .zero)
+        let view = PlayerAdjustmentCaptureView()
         view.configure(self)
         return view
     }
@@ -197,11 +138,8 @@ struct PlayerAdjustmentCapture: UIViewRepresentable {
     }
 }
 
-@MainActor final class PlayerAdjustmentCaptureView: UIView, UIGestureRecognizerDelegate {
+@MainActor final class PlayerAdjustmentCaptureView: PlayerGestureCaptureView {
     private let pan = UIPanGestureRecognizer()
-    private weak var installedWindow: UIWindow?
-    private weak var playerView: UIView?
-    private var excludedFrames: [CGRect] = []
     private var brightnessEnabled = false
     private var volumeEnabled = false
     private var began: ((PlayerSwipeSide) -> Void)?
@@ -210,33 +148,15 @@ struct PlayerAdjustmentCapture: UIViewRepresentable {
     private var pendingSide: PlayerSwipeSide?
     private var activeSide: PlayerSwipeSide?
 
-    override init(frame: CGRect) {
-        super.init(frame: frame)
-        isUserInteractionEnabled = false
+    init() {
+        super.init(recognizer: pan)
         pan.minimumNumberOfTouches = 1
         pan.maximumNumberOfTouches = 1
         pan.cancelsTouchesInView = true
-        pan.delegate = self
         pan.addTarget(self, action: #selector(handlePan(_:)))
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
-
-    override func didMoveToWindow() {
-        super.didMoveToWindow()
-        guard installedWindow !== window else { return }
-        detach()
-        installedWindow = window
-        var responder: UIResponder? = self
-        while let current = responder {
-            if let controller = current as? UIViewController {
-                playerView = controller.view
-                break
-            }
-            responder = current.next
-        }
-        window?.addGestureRecognizer(pan)
-    }
 
     func configure(_ capture: PlayerAdjustmentCapture) {
         excludedFrames = capture.excludedFrames
@@ -248,13 +168,10 @@ struct PlayerAdjustmentCapture: UIViewRepresentable {
         pan.isEnabled = brightnessEnabled || volumeEnabled
     }
 
-    func detach() {
+    override func finish() {
         if activeSide != nil { ended?() }
         activeSide = nil
         pendingSide = nil
-        installedWindow?.removeGestureRecognizer(pan)
-        installedWindow = nil
-        playerView = nil
     }
 
     @objc private func handlePan(_ recognizer: UIPanGestureRecognizer) {
@@ -268,19 +185,16 @@ struct PlayerAdjustmentCapture: UIViewRepresentable {
         case .changed:
             guard let side = activeSide else { return }
             changed?(side, -recognizer.translation(in: window).y / max(1, window.bounds.height))
-        case .ended, .cancelled, .failed:
-            if activeSide != nil { ended?() }
-            activeSide = nil
-            pendingSide = nil
+        case .ended, .cancelled, .failed: finish()
         default: break
         }
     }
 
-    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+    override func gestureRecognizer(
+        _ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch
+    ) -> Bool {
         pendingSide = nil
-        guard let window = installedWindow, let playerView, let touchedView = touch.view,
-            touchedView.isDescendant(of: playerView),
-            allowsPlayerGestureTouch(touch, excluding: excludedFrames)
+        guard let window = installedWindow, super.gestureRecognizer(gestureRecognizer, shouldReceive: touch)
         else { return false }
         // Select the side from the first touch in full-window coordinates.
         let side: PlayerSwipeSide = touch.location(in: window).x < window.bounds.midX ? .brightness : .volume
@@ -297,16 +211,20 @@ struct PlayerAdjustmentCapture: UIViewRepresentable {
     }
 }
 
-@MainActor
-private func allowsPlayerGestureTouch(_ touch: UITouch, excluding frames: [CGRect]) -> Bool {
-    // SwiftUI buttons and the timeline can share their hosting UIView. Test
-    // their actual frames as well as UIKit controls before claiming a touch.
-    let point = touch.location(in: touch.window)
-    guard !frames.contains(where: { $0.contains(point) }) else { return false }
-    var view = touch.view
-    while let current = view {
-        if current is UIControl || current is UIScrollView { return false }
-        view = current.superview
+/// Where the controls are on screen.
+struct PlaybackControlFrames: PreferenceKey {
+    static let defaultValue: [CGRect] = []
+
+    static func reduce(value: inout [CGRect], nextValue: () -> [CGRect]) { value += nextValue() }
+}
+
+extension View {
+    /// Marks a control on screen, so the player's own gestures leave touches on it alone.
+    func playbackControl() -> some View {
+        background {
+            GeometryReader { geometry in
+                Color.clear.preference(key: PlaybackControlFrames.self, value: [geometry.frame(in: .global)])
+            }.allowsHitTesting(false)
+        }
     }
-    return true
 }

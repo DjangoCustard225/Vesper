@@ -1,7 +1,7 @@
+import CoreImage
+import ImageIO
 import SwiftUI
 import UIKit
-import ImageIO
-import CoreImage
 import VesperCore
 
 actor ArtworkPipeline {
@@ -16,7 +16,7 @@ actor ArtworkPipeline {
     private init() {}
 
     nonisolated private func key(for url: URL, size: ArtworkDecodeSize?) -> String {
-        (size?.cacheIdentifier ?? "original") + "|" + url.absoluteString
+        (size?.cacheIdentifier ?? "original") + "|" + TMDBPictureSize.fitting(url, size).absoluteString
     }
 
     nonisolated func cachedImage(for url: URL, size: ArtworkDecodeSize? = nil) -> UIImage? {
@@ -59,7 +59,7 @@ actor ArtworkPipeline {
     ) async throws -> UIImage {
         await clearingTask?.value
         try Task.checkCancellation()
-        let key = key(for: url, size: size)
+        let key = key(for: url, size: size), url = TMDBPictureSize.fitting(url, size)
         if let image = memory.image(for: key) { return image }
         let client = client, preparation = preparation, token = generation
         do {
@@ -112,6 +112,13 @@ actor ArtworkPipeline {
         }
     }
 
+    /// Downloads a picture likely to be wanted later without decoding it, which costs the processor and
+    /// memory that pictures on screen need.
+    func download(_ url: URL, size: ArtworkDecodeSize?) async {
+        guard !DownloadFiles.isArtwork(url) else { return }
+        _ = try? await client.data(for: TMDBPictureSize.fitting(url, size), priority: .prefetch)
+    }
+
     private func store(_ image: UIImage, for key: String, token: UUID) throws {
         guard token == generation else { throw CancellationError() }
         memory.insert(image, for: key)
@@ -145,21 +152,31 @@ actor ArtworkPipeline {
 }
 
 private struct ArtworkPrefetchModifier: ViewModifier {
+    /// Coming up next: made ready to show.
     let urls: [URL]
+    /// Further away: only downloaded.
+    let later: [URL]
     let size: ArtworkDecodeSize?
     @State private var active = false
     @State private var controller: ArtworkPrefetchController
+    @State private var laterController: ArtworkPrefetchController
 
-    init(urls: [URL], size: ArtworkDecodeSize?) {
+    init(urls: [URL], later: [URL], size: ArtworkDecodeSize?) {
         self.urls = urls
+        self.later = later
         self.size = size
         _controller = State(initialValue: Self.makeController(size: size))
+        _laterController = State(initialValue: Self.makeLaterController(size: size))
     }
 
     private static func makeController(size: ArtworkDecodeSize?) -> ArtworkPrefetchController {
-        ArtworkPrefetchController { url in
+        ArtworkPrefetchController(limit: 3) { url in
             _ = try? await ArtworkPipeline.shared.image(for: url, size: size, priority: .prefetch)
         }
+    }
+
+    private static func makeLaterController(size: ArtworkDecodeSize?) -> ArtworkPrefetchController {
+        ArtworkPrefetchController(limit: 2) { await ArtworkPipeline.shared.download($0, size: size) }
     }
 
     func body(content: Content) -> some View {
@@ -167,16 +184,23 @@ private struct ArtworkPrefetchModifier: ViewModifier {
             .onAppear {
                 active = true
                 controller.update(urls)
+                laterController.update(later)
             }
             .onChange(of: urls) { _, urls in if active { controller.update(urls) } }
+            .onChange(of: later) { _, later in if active { laterController.update(later) } }
             .onChange(of: size) { _, size in
                 controller.cancel()
+                laterController.cancel()
                 controller = Self.makeController(size: size)
-                if active { controller.update(urls) }
+                laterController = Self.makeLaterController(size: size)
+                guard active else { return }
+                controller.update(urls)
+                laterController.update(later)
             }
             .onDisappear {
                 active = false
                 controller.cancel()
+                laterController.cancel()
             }
     }
 }
@@ -201,21 +225,8 @@ extension View {
         modifier(TitlePagePreparation(items: items))
     }
 
-    func prefetchArtwork(_ urls: [URL], size: ArtworkDecodeSize? = nil) -> some View {
-        modifier(ArtworkPrefetchModifier(urls: urls, size: size))
-    }
-}
-
-/// Picture addresses that turned out to be gone this session, so every card showing one goes
-/// straight to its stand-in instead of asking for the missing picture again.
-@MainActor enum MissingArtwork {
-    private static var urls: Set<URL> = []
-
-    static func contains(_ url: URL) -> Bool { urls.contains(url) }
-
-    static func insert(_ url: URL) {
-        if urls.count >= 500 { urls.removeAll() }
-        urls.insert(url)
+    func prefetchArtwork(_ urls: [URL], size: ArtworkDecodeSize? = nil, later: [URL] = []) -> some View {
+        modifier(ArtworkPrefetchModifier(urls: urls, later: later, size: size))
     }
 }
 
@@ -224,35 +235,26 @@ struct CachedArtworkImage<Content: View>: View {
     var decodeSize: ArtworkDecodeSize? = nil
     var fadesIn = false
     var retainsPreviousImage = false
-    /// Shown when `url` turns out to be gone or unreadable, such as a title's Cinemeta poster.
-    var fallbackURL: URL? = nil
     @ViewBuilder let content: (AsyncImagePhase) -> Content
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var phase = AsyncImagePhase.empty
     private struct Request: Hashable {
         let url: URL?
-        let fallbackURL: URL?
         let size: ArtworkDecodeSize?
         /// Moves on when a failed picture is worth another try.
         let retry: Int
     }
+
     private var request: Request {
-        Request(url: url, fallbackURL: fallbackURL, size: decodeSize, retry: retries)
+        Request(url: url, size: decodeSize, retry: retries)
     }
     @State private var loadedRequest: Request?
     @State private var retries = 0
 
-    /// The address to show: the stand-in once the main picture is known to be gone.
-    private var shownURL: URL? {
-        guard let url else { return fallbackURL }
-        if let fallbackURL, MissingArtwork.contains(url) { return fallbackURL }
-        return url
-    }
-
     private var displayedPhase: AsyncImagePhase {
         // Once loading starts, phase owns presentation so a cache insertion cannot skip the fade.
         if loadedRequest == request { return phase }
-        if let url = shownURL, let image = ArtworkPipeline.shared.cachedImage(for: url, size: decodeSize) {
+        if let url, let image = ArtworkPipeline.shared.cachedImage(for: url, size: decodeSize) {
             return .success(Image(uiImage: image))
         }
         if retainsPreviousImage, phase.image != nil { return phase }
@@ -277,14 +279,14 @@ struct CachedArtworkImage<Content: View>: View {
     }
 
     private func load(_ request: Request) async {
-        guard var target = shownURL else {
+        guard let url else {
             withTransaction(Transaction(animation: nil)) {
                 loadedRequest = nil
                 phase = .empty
             }
             return
         }
-        if let image = ArtworkPipeline.shared.cachedImage(for: target, size: decodeSize) {
+        if let image = ArtworkPipeline.shared.cachedImage(for: url, size: decodeSize) {
             withTransaction(Transaction(animation: nil)) {
                 loadedRequest = request
                 phase = .success(Image(uiImage: image))
@@ -298,7 +300,7 @@ struct CachedArtworkImage<Content: View>: View {
         var attempt = 0
         while !Task.isCancelled {
             do {
-                let image = try await ArtworkPipeline.shared.image(for: target, size: decodeSize)
+                let image = try await ArtworkPipeline.shared.image(for: url, size: decodeSize)
                 guard !Task.isCancelled else { return }
                 withAnimation(fadesIn && !reduceMotion ? .easeOut(duration: 0.22) : nil) {
                     phase = .success(Image(uiImage: image))
@@ -307,13 +309,6 @@ struct CachedArtworkImage<Content: View>: View {
             } catch {
                 guard !Task.isCancelled else { return }
                 if ArtworkFailure.isPermanent(error) {
-                    // The picture is gone: show the stand-in, if there's one that isn't gone too.
-                    MissingArtwork.insert(target)
-                    if let fallbackURL, target != fallbackURL, !MissingArtwork.contains(fallbackURL) {
-                        target = fallbackURL
-                        attempt = 0
-                        continue
-                    }
                     fail(error)
                     return
                 }
@@ -361,9 +356,14 @@ struct BlurredArtwork: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .task(id: key) {
-            guard let url, let key else { image = nil; loadedKey = nil; return }
+            guard let url, let key else {
+                image = nil
+                loadedKey = nil
+                return
+            }
             if let cached = BlurredArtworkCache.images.image(for: key) {
-                image = cached; loadedKey = key
+                image = cached
+                loadedKey = key
                 return
             }
             // The blur starts from a 64-pixel-wide thumbnail, so decoding the full image is wasted work.
@@ -381,7 +381,8 @@ struct BlurredArtwork: View {
             guard !Task.isCancelled, let blurred else { return }
             BlurredArtworkCache.images.insert(blurred, for: key)
             withAnimation(.easeOut(duration: 0.2)) {
-                image = blurred; loadedKey = key
+                image = blurred
+                loadedKey = key
             }
         }
     }

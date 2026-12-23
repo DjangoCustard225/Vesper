@@ -150,10 +150,7 @@ public struct MediaItem: Codable, Hashable, Identifiable, Sendable {
     public func isSameTitle(as other: MediaItem) -> Bool {
         type == other.type && !MediaIdentity.aliases(self).isDisjoint(with: MediaIdentity.aliases(other))
     }
-    public var runtime: String?
     public var genres: [String]?
-    public var cast: [String]?
-    public var director: [String]?
     public var videos: [Episode]?
     public var behaviorHints: MediaHints?
 
@@ -181,7 +178,6 @@ extension MediaItem {
 public struct MediaHints: Codable, Hashable, Sendable {
     public let defaultVideoId: String?
     public let isLive: Bool?
-    public let hasScheduledVideos: Bool?
 }
 
 public struct Episode: Codable, Hashable, Identifiable, Sendable {
@@ -227,13 +223,17 @@ public struct StreamSource: Codable, Hashable, Sendable {
     // Add-on NNTP credentials are transient and never serialized into history/cache/backups.
     public func encode(to encoder: Encoder) throws {
         var c = encoder.container(keyedBy: CodingKeys.self)
-        try c.encodeIfPresent(name, forKey: .name); try c.encodeIfPresent(title, forKey: .title)
-        try c.encodeIfPresent(description, forKey: .description); try c.encodeIfPresent(url, forKey: .url)
-        try c.encodeIfPresent(externalUrl, forKey: .externalUrl); try c.encodeIfPresent(ytId, forKey: .ytId)
-        try c.encodeIfPresent(infoHash, forKey: .infoHash); try c.encodeIfPresent(fileIdx, forKey: .fileIdx)
-        try c.encodeIfPresent(sources, forKey: .sources);
+        try c.encodeIfPresent(name, forKey: .name)
+        try c.encodeIfPresent(title, forKey: .title)
+        try c.encodeIfPresent(description, forKey: .description)
+        try c.encodeIfPresent(url, forKey: .url)
+        try c.encodeIfPresent(externalUrl, forKey: .externalUrl)
+        try c.encodeIfPresent(ytId, forKey: .ytId)
+        try c.encodeIfPresent(infoHash, forKey: .infoHash)
+        try c.encodeIfPresent(fileIdx, forKey: .fileIdx)
+        try c.encodeIfPresent(sources, forKey: .sources)
         try c.encodeIfPresent(behaviorHints, forKey: .behaviorHints)
-        try c.encodeIfPresent(nzbUrl, forKey: .nzbUrl);
+        try c.encodeIfPresent(nzbUrl, forKey: .nzbUrl)
         try c.encodeIfPresent(fileMustInclude, forKey: .fileMustInclude)
     }
 
@@ -250,6 +250,7 @@ public struct StreamHints: Codable, Hashable, Sendable {
     public let videoSize: Int64?
     public let filename: String?
 }
+
 public struct ProxyHeaders: Codable, Hashable, Sendable {
     public let request: [String: String]?
     public let response: [String: String]?

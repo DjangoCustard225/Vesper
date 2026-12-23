@@ -15,10 +15,12 @@ private final class NativeDownloadTaskBox: @unchecked Sendable {
     var expirationHandler: (@Sendable () -> Void)? {
         didSet { task.expirationHandler = expirationHandler }
     }
+
     func update(title: String, subtitle: String) { task.updateTitle(title, subtitle: subtitle) }
     func complete(success: Bool) {
         guard !completed else { return }
-        completed = true; task.setTaskCompleted(success: success)
+        completed = true
+        task.setTaskCompleted(success: success)
     }
 }
 
@@ -31,7 +33,8 @@ private final class NativeDownloadTaskBox: @unchecked Sendable {
                 forTaskWithIdentifier: identifier, using: .main,
                 launchHandler: { task in
                     guard let task = task as? BGContinuedProcessingTask else {
-                        task.setTaskCompleted(success: false); return
+                        task.setTaskCompleted(success: false)
+                        return
                     }
                     let box = NativeDownloadTaskBox(task)
                     Task { @MainActor in launch(NativeDownloadBackgroundTask(box.value)) }
@@ -55,5 +58,6 @@ private final class NativeDownloadTaskBox: @unchecked Sendable {
             BGTaskScheduler.shared.cancel(taskRequestWithIdentifier: identifier)
         }
     }
+
     func cancel(identifier: String) { BGTaskScheduler.shared.cancel(taskRequestWithIdentifier: identifier) }
 }

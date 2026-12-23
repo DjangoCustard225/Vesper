@@ -1,51 +1,25 @@
 import SwiftUI
-import VesperCore
 
 struct TMDBSettingsView: View {
     @Environment(AppStore.self) private var store
-    @Environment(\.dismiss) private var dismiss
-    @State private var key = ""
-    @State private var verifier = CredentialVerifier()
-    @State private var loaded = false
 
     var body: some View {
-        Form {
-            Section {
-                CredentialRow(
-                    title: "API Key", text: $key, prompt: "API key or read access token", commit: commit)
-                Link("TMDB Account", destination: URL(string: "https://www.themoviedb.org/settings/api")!)
-            } header: {
-                Text("Metadata")
-            } footer: {
-                Text(
-                    "TMDB supplies artwork, descriptions, cast, related titles and Discover catalogs. Vesper needs it, so a new key replaces this one only once it's verified."
-                )
-            }
-            .disabled(verifier.verifying)
-            CredentialErrorSection(error: verifier.error)
-        }
-        .appScrollEdges().navigationTitle("TMDB").navigationBarTitleDisplayMode(.inline)
-        .toolbar {
-            ToolbarItem(placement: .confirmationAction) {
-                SaveVerifyButton(busy: verifier.verifying, disabled: !canSave, action: commit)
-            }
-        }
-        .onAppear {
-            // Load once; returning from the key page must not undo an edit.
-            guard !loaded else { return }
-            loaded = true
-            key = store.tmdbCredential ?? ""
-        }
-        .onChange(of: key) { _, _ in verifier.reset() }
-        .onDisappear { verifier.cancel() }
+        APIKeySettingsView(
+            title: "TMDB",
+            about: "Titles, artwork, cast and search. "
+                + (BuiltInKeys.tmdb == nil
+                    ? "Vesper needs this to work." : "A key is built in, so your own is optional."),
+            symbol: "film.fill",
+            status: store.ownTMDBCredential == nil && store.tmdbCredential != nil ? "Built in" : nil,
+            isConnected: store.tmdbCredential != nil,
+            fields: [APIKeyField(website: URL(string: "https://www.themoviedb.org/settings/api")!)],
+            saved: { store.ownTMDBCredential.map { [$0] } ?? [] },
+            save: { try await store.saveTMDBCredential($0[0]) }, remove: remove)
     }
 
-    private var canSave: Bool { !key.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
-
-    /// Saves and verifies; run by the checkmark here and in the key sheet.
-    private func commit() {
-        guard canSave else { return }
-        let input = key
-        verifier.run({ try await store.saveTMDBCredential(input) }, done: { dismiss() })
+    /// Offered only when there is a built-in key to go back to.
+    private var remove: (@MainActor @Sendable () async throws -> Void)? {
+        guard BuiltInKeys.tmdb != nil, store.ownTMDBCredential != nil else { return nil }
+        return { [store] in try store.removeTMDBCredential() }
     }
 }

@@ -7,8 +7,10 @@ let package = Package(
     products: [
         .library(name: "DownloadEngine", targets: ["DownloadEngine"]),
     ],
+    dependencies: [.package(path: "../UsenetEngine")],
     targets: [
-        // Pure Swift (CRC32 is table-based in-package; no system-library dependency).
-        .target(name: "DownloadEngine"),
+        .target(
+            name: "DownloadEngine",
+            dependencies: [.product(name: "UsenetWire", package: "UsenetEngine")]),
     ]
 )

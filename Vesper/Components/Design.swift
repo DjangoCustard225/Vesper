@@ -1,5 +1,4 @@
 import SwiftUI
-import VesperCore
 
 enum Design {
     static let background = Color.black

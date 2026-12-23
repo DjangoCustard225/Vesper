@@ -4,9 +4,7 @@
 
 <h1 align="center">Vesper</h1>
 
-<p align="center">
-  <img src="https://img.shields.io/badge/iOS-27%2B-007AFF?style=flat-square" alt="Requires iOS 27 or later">
-</p>
+<p align="center">Find and watch movies and shows from your own sources, on iPhone and iPad.</p>
 
 <p align="center">
   <a href="https://intradeus.github.io/http-protocol-redirector?r=altstore://source?url=https://raw.githubusercontent.com/DjangoCustard225/Vesper/main/altsource/source.json"><picture><source media="(max-width: 600px)" srcset="docs/buttons/altstore-compact.svg"><img src="docs/buttons/altstore.svg" width="30%" alt="Add to AltStore"></picture></a>
@@ -14,36 +12,50 @@
   <a href="https://intradeus.github.io/http-protocol-redirector?r=feather://source/https://raw.githubusercontent.com/DjangoCustard225/Vesper/main/altsource/source.json"><picture><source media="(max-width: 600px)" srcset="docs/buttons/feather-compact.svg"><img src="docs/buttons/feather.svg" width="30%" alt="Add to Feather"></picture></a>
 </p>
 
-Vesper is a media player written in Swift for iOS. It connects to external services and addons to display, stream and download content in a modern interface.
-
-## Screenshots
+<p align="center">
+  <a href="https://github.com/DjangoCustard225/Vesper/releases/latest/download/Vesper.ipa">Download the IPA</a> · Requires iOS 27
+</p>
 
 <p align="center">
   <img src="docs/screenshots/vesper.png" width="100%" alt="Vesper on iPad in landscape and on iPhone">
 </p>
 
-## What you can do
+## Features
 
-- Browse movies and shows, cast and related titles.
-- Stream from Stremio add-ons or your own Usenet provider.
-- Use the built-in player, or use external players like VLC, Infuse or Outplayer.
-- Download content to watch offline.
-- Keep a library and sync watched history with Trakt or SIMKL.
+- Stream through Stremio add-ons, including debrid, or your own Usenet provider.
+- Play Dolby Vision and HDR in the built-in player, or open videos in Infuse, Outplayer or VLC.
+- Download videos to watch offline.
+- Sync what you've watched with Trakt or SIMKL.
 
 ## Get started
 
-1. Add Vesper with the buttons at the top, or download the IPA from the [latest release](https://github.com/DjangoCustard225/Vesper/releases/latest). It needs **iOS 27 or later**, and the IPA is unsigned, so it needs signing before installation.
-2. Add a TMDB API key in **Settings → TMDB**.
-3. Optionally, configure the other services in the settings for an enriched experience.
-4. Add an add-on in **Settings → Add-ons** or a Usenet provider in **Settings → Usenet**.
-5. Open a title, tap **Play** and choose a source.
+1. Tap a button above to add Vesper to AltStore, SideStore or Feather, then install it from there. You can also download the IPA and sign it yourself.
+2. Open Vesper and follow the setup.
+3. Add a source. Vesper doesn't come with any:
+   - **Stremio add-on:** copy its install link, then paste it in **Settings → Sources → Add an Add-on**.
+   - **Usenet:** enter your provider's details in **Settings → Sources → Usenet**. To search for releases without an add-on, also add an NZBFinder API key there.
+4. Pick a title and press play.
 
-In LiveContainer, turn on **Settings → Video Player → Show all external players**. Vesper doesn't include content or support torrents.
+You can also open an NZB file from **Settings → Sources → Usenet**.
+
+In LiveContainer, turn on **Settings → Player → Show All Players** to use external players.
 
 ## Privacy
 
-Your library and resume points stay on your device. Credentials are stored in iOS Keychain. Vesper has no ads or analytics.
+Vesper has no ads or analytics. Your library stays on your device, and sign-ins are kept in the iOS Keychain. If you connect Trakt or SIMKL, your watch history syncs with them.
+
+## Build it yourself
+
+On a Mac with Xcode 27, or on Linux with [xtool](https://github.com/xtool-org/xtool):
+
+```sh
+bash Scripts/BuildIPA.sh
+```
+
+The IPA is saved to `xtool/Vesper.ipa`. Your build won't include a TMDB key, so [get your own](https://www.themoviedb.org/settings/api) and add it when setup asks.
 
 ## Credits
 
-Vesper is independent of Stremio. Playback uses [AetherEngine](https://github.com/superuser404notfound/AetherEngine) and Usenet downloading is adapted from SwiftNZB. Other notices are in **Settings → About → Credits**. Licensed under [MIT](LICENSE).
+Vesper is independent of Stremio. Playback uses [AetherEngine](https://github.com/superuser404notfound/AetherEngine), and Usenet support includes code from SwiftNZB ([MIT license](Packages/UsenetEngine/LICENSE)). Other notices are in **Settings → About → Credits**.
+
+Vesper is available under the [MIT License](LICENSE).

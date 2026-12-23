@@ -35,19 +35,14 @@ struct TMDBConfiguration: Codable, Sendable {
         let profileSizes: [String]
         let posterSizes: [String]
         let backdropSizes: [String]
-        let stillSizes: [String]?
         let logoSizes: [String]?
     }
     let images: Images
 
+    /// An episode's still at the size its card shows. TMDB lists only tiny stills and the original, which
+    /// can be over a megabyte, but its image server makes the backdrop sizes for any picture.
     func episodeImage(_ path: String?) -> String? {
-        let sizes = images.stillSizes ?? images.backdropSizes
-        let largest = sizes.compactMap { size -> (name: String, width: Int)? in
-            guard size.hasPrefix("w"), let width = Int(size.dropFirst()), width > 0 else { return nil }
-            return (size, width)
-        }.max { $0.width < $1.width }
-        guard let preferred = sizes.contains("original") ? "original" : largest?.name else { return nil }
-        return image(path, sizes: sizes, preferred: preferred)
+        image(path, sizes: ["w780"], preferred: "w780")
     }
 
     func image(_ path: String?, sizes: [String], preferred: String) -> String? {
@@ -57,7 +52,7 @@ struct TMDBConfiguration: Codable, Sendable {
             let size = sizes.contains(preferred) ? preferred : sizes.first,
             size.allSatisfy({ $0.isLetter || $0.isNumber })
         else { return nil }
-        return base.appendingPathComponent(size).appendingPathComponent(String(path.dropFirst()))
+        return base.appending(path: size).appending(path: String(path.dropFirst()))
             .absoluteString
     }
 }
@@ -80,14 +75,16 @@ struct TMDBDetails: Decodable {
         let backdrops: [Asset]?
         let logos: [Asset]?
     }
+
     struct ExternalIDs: Decodable {
         let imdbId: String?
-        let tvdbId: Int?
     }
+
     struct Season: Decodable {
         let seasonNumber: Int
         let episodeCount: Int?
     }
+
     struct Genre: Decodable { let name: String }
     struct Person: Decodable {
         struct Role: Decodable { let character: String? }
@@ -102,6 +99,7 @@ struct TMDBDetails: Decodable {
 
         var isDirector: Bool { job == "Director" || jobs?.contains(where: { $0.job == "Director" }) == true }
     }
+
     struct Credits: Decodable {
         let cast: [Person]?
         let crew: [Person]?
@@ -155,6 +153,7 @@ struct TMDBDetails: Decodable {
         }
         let results: [Region]?
     }
+
     struct ContentRatings: Decodable {
         struct Rating: Decodable {
             let iso31661: String?
@@ -320,7 +319,6 @@ struct TMDBDetails: Decodable {
                         \.seasonNumber))
             ).sorted())
         value.textlessBackdropURL = textlessBackdropURL
-        value.externalTVDBID = externalIds?.tvdbId.flatMap { $0 > 0 ? $0 : nil }
         value.information = information(type: type)
         return value
     }

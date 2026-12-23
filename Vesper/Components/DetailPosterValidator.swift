@@ -1,6 +1,6 @@
 import UIKit
-import Vision
 import VesperCore
+import Vision
 
 /// Provider language tags alone cannot establish whether artwork contains a title.
 actor DetailPosterValidator {

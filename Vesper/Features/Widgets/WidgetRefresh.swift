@@ -1,19 +1,20 @@
 import BackgroundTasks
 import Foundation
+import Synchronization
 
 /// The scheduler callback transfers ownership to the main actor before the task is used.
 private final class WidgetRefreshTaskBox: @unchecked Sendable {
     let value: BGAppRefreshTask
-    private let lock = NSLock()
-    private var completed = false
+    private let completed = Mutex(false)
     init(_ value: BGAppRefreshTask) { self.value = value }
 
     /// Reports the result once, from whichever comes first: the work finishing or iOS ending it.
     func complete(success: Bool) {
-        lock.lock()
-        defer { lock.unlock() }
-        guard !completed else { return }
-        completed = true
+        let first = completed.withLock { done in
+            defer { done = true }
+            return !done
+        }
+        guard first else { return }
         value.setTaskCompleted(success: success)
     }
 }
@@ -67,7 +68,7 @@ enum WidgetRefresh {
         }
         // iOS wants the task finished as soon as it expires, not once the cancelled work winds down,
         // or it may end Vesper in the background.
-        box.value.expirationHandler = {
+        box.value.expirationHandler = { @Sendable in
             work.cancel()
             box.complete(success: false)
         }

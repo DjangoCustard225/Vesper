@@ -14,23 +14,19 @@ struct Artwork: View {
     var alignment: Alignment = .center
     var retainsPreviousImage = false
     var decodeSize: ArtworkDecodeSize? = nil
-    /// Shown when `url` is missing, gone or unreadable.
-    var fallback: String? = nil
 
     private var imageURL: URL? { DownloadFiles.artworkURL(url) }
-    private var fallbackURL: URL? { DownloadFiles.artworkURL(fallback) }
 
     var body: some View {
         CachedArtworkImage(
-            url: imageURL, decodeSize: decodeSize, fadesIn: true, retainsPreviousImage: retainsPreviousImage,
-            fallbackURL: fallbackURL
+            url: imageURL, decodeSize: decodeSize, fadesIn: true, retainsPreviousImage: retainsPreviousImage
         ) {
             phase in
             switch phase {
             case .success(let image):
                 image.resizable().scaledToFill()
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: alignment)
-            case .empty: ArtworkPlaceholder(isLoading: imageURL != nil || fallbackURL != nil)
+            case .empty: ArtworkPlaceholder(isLoading: imageURL != nil)
             default: ArtworkPlaceholder()
             }
         }

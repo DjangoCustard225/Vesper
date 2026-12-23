@@ -21,7 +21,7 @@ struct SourceResultCard: View {
                 separator: " · ")
         ]
         if let size = option.nzbRelease?.size ?? option.source.behaviorHints?.videoSize, size > 0 {
-            parts.append(ByteCountFormatter.string(fromByteCount: size, countStyle: .file))
+            parts.append(size.formatted(.byteCount(style: .file)))
         }
         return parts.filter { !$0.isEmpty }.joined(separator: " · ")
     }

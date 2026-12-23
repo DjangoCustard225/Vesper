@@ -1,25 +1,17 @@
 import Foundation
+import Synchronization
 
 public enum ArtworkPriority: Int, Sendable { case prefetch, visible }
 
-/// The lock protects every access to the mutable priority shared between request actors.
-public final class ArtworkDemand: @unchecked Sendable {
-    private let lock = NSLock()
-    private var value: ArtworkPriority
+/// A priority shared between request actors.
+public final class ArtworkDemand: Sendable {
+    private let value: Mutex<ArtworkPriority>
 
-    public init(_ priority: ArtworkPriority) { value = priority }
+    public init(_ priority: ArtworkPriority) { value = Mutex(priority) }
 
-    public var priority: ArtworkPriority {
-        lock.lock()
-        defer { lock.unlock() }
-        return value
-    }
+    public var priority: ArtworkPriority { value.withLock { $0 } }
 
-    public func promote() {
-        lock.lock()
-        value = .visible
-        lock.unlock()
-    }
+    public func promote() { value.withLock { $0 = .visible } }
 }
 
 /// Reserves capacity for visible work and promotes queued prefetches in place.

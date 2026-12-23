@@ -9,6 +9,7 @@ public enum DownloadFileIO {
         return try copyBuffer(from: input, to: output)
         #endif
     }
+
     private static func copyBuffer(from input: FileHandle, to output: FileHandle) throws -> Int64 {
         guard let data = try input.read(upToCount: 1024 * 1024), !data.isEmpty else { return 0 }
         try output.write(contentsOf: data)

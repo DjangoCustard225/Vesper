@@ -149,7 +149,6 @@ private struct BackupCredential {
 
     static let all: [BackupCredential] = [
         BackupCredential("tmdb", "TMDB", .tmdbCredential),
-        BackupCredential("fanart", "fanart.tv", .fanartKey),
         BackupCredential("mdblist", "MDBList", .mdblistKey),
         BackupCredential("subdl", "SubDL", .subdlAPIKey),
         BackupCredential("tvdb", "TVDB", .tvdbCredentials),

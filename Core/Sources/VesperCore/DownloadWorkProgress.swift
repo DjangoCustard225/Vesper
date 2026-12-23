@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 
 public struct DownloadWorkProgress: Equatable, Sendable {
     public enum Stage: String, Sendable {
@@ -12,6 +13,7 @@ public struct DownloadWorkProgress: Equatable, Sendable {
             case .assembling: "Assembling video…"
             }
         }
+
         fileprivate var window: (Double, Double) {
             switch self {
             case .verifying: (0.90, 0.03)
@@ -28,6 +30,7 @@ public struct DownloadWorkProgress: Equatable, Sendable {
         self.stage = stage
         self.fraction = fraction.isFinite ? min(1, max(0, fraction)) : 0
     }
+
     public var units: Int64 {
         let (start, length) = stage.window
         return min(999_999, Int64((start + length * fraction) * 1_000_000))
@@ -35,19 +38,19 @@ public struct DownloadWorkProgress: Equatable, Sendable {
 }
 
 /// Synchronous workers can report often without flooding the UI actor with tasks.
-public final class DownloadWorkReporter: @unchecked Sendable {
-    private let lock = NSLock()
-    private var previous: DownloadWorkProgress?
-    private var last: TimeInterval = 0
+public final class DownloadWorkReporter: Sendable {
+    private let sent = Mutex<(value: DownloadWorkProgress?, at: TimeInterval)>((nil, 0))
     private let report: @Sendable (DownloadWorkProgress) -> Void
     public init(report: @escaping @Sendable (DownloadWorkProgress) -> Void) { self.report = report }
     public func update(_ value: DownloadWorkProgress) {
-        lock.lock()
         let now = ProcessInfo.processInfo.systemUptime
-        let emit =
-            previous != value && (previous?.stage != value.stage || now - last >= 1 || value.fraction == 1)
-        if emit { previous = value; last = now }
-        lock.unlock()
+        let emit = sent.withLock { sent in
+            guard sent.value != value,
+                sent.value?.stage != value.stage || now - sent.at >= 1 || value.fraction == 1
+            else { return false }
+            sent = (value, now)
+            return true
+        }
         if emit { report(value) }
     }
 }

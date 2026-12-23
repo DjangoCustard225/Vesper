@@ -3,6 +3,7 @@ import Foundation
 /// A delayed PiP teardown must never deactivate a newer player's shared audio session.
 @MainActor enum PlaybackAudioOwnership {
     private static var current: UUID?
+    static var isActive: Bool { current != nil }
 
     static func acquire() -> UUID {
         let lease = UUID()

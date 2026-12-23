@@ -1,30 +1,10 @@
 import SwiftUI
 
-// Shared motion: the poster-to-title zoom, scroll-linked shelf effects, and loading
-// skeletons. Each effect steps aside when Reduce Motion is on.
+// Shared motion: scroll-linked shelf effects and loading skeletons. Each effect steps aside when
+// Reduce Motion is on.
 
 extension View {
-    /// Marks a poster as the place a title's page zooms out of, and back into.
-    func zoomSource(_ id: some Hashable, in namespace: Namespace.ID) -> some View {
-        matchedTransitionSource(id: id, in: namespace) { source in
-            source.clipShape(RoundedRectangle(cornerRadius: Design.posterCornerRadius, style: .continuous))
-        }
-    }
-
-    /// Opens a pushed page by zooming out of the matching `zoomSource`. An iPad gets the standard
-    /// push instead: there the zoom's interactive close took over every pull at the top of a page
-    /// and the edge swipe, shrinking the page into a card with its snapshot left behind. The
-    /// standard push leaves a pull to the page and closes with the familiar edge swipe.
-    @ViewBuilder
-    func zoomTransition(from id: some Hashable, in namespace: Namespace.ID) -> some View {
-        if UIDevice.current.userInterfaceIdiom == .pad {
-            self
-        } else {
-            navigationTransition(.zoom(sourceID: id, in: namespace))
-        }
-    }
-
-    /// Posters at a shelf's edges sit slightly smaller and dimmer, and grow as they scroll in.
+    /// Cards at a row's edges sit slightly smaller and dimmer, and grow as they scroll in.
     func shelfScrollMotion() -> some View { modifier(ShelfScrollMotion()) }
 
     /// A row that scrolls freely with a flick's momentum, then comes to rest on a whole card, as
@@ -70,7 +50,8 @@ private struct ShelfScrollMotion: ViewModifier {
         } else {
             content.scrollTransition(.interactive.threshold(.visible(0.9)), axis: .horizontal) {
                 view, phase in
-                view.opacity(1 - 0.2 * abs(phase.value))
+                view.scaleEffect(1 - 0.07 * abs(phase.value), anchor: .bottom)
+                    .opacity(1 - 0.35 * abs(phase.value))
             }
         }
     }

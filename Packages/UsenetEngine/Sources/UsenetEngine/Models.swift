@@ -1,4 +1,5 @@
 import Foundation
+import UsenetWire
 
 public enum UsenetError: Error, LocalizedError, Equatable, Sendable {
     case invalidNZB, unsupported, encrypted, compressed, missingArticle, corrupt, authentication, connection,
@@ -40,9 +41,13 @@ public struct UsenetProvider: Codable, Sendable, Equatable {
         host: String, port: Int = 563, username: String, password: String,
         connections: Int = defaultConnections
     ) {
-        self.host = host; self.port = port; self.username = username; self.password = password;
+        self.host = host
+        self.port = port
+        self.username = username
+        self.password = password
         self.connections = connections
     }
+
     public func validated() throws -> UsenetProvider {
         guard !host.isEmpty, host.utf8.count <= 253,
             !host.contains(where: { $0.isWhitespace || "/\\@".contains($0) }),
@@ -53,6 +58,7 @@ public struct UsenetProvider: Codable, Sendable, Equatable {
         else { throw UsenetError.providerRequired }
         return self
     }
+
     public static func from(server: String, limit: Int = defaultConnections) throws -> UsenetProvider {
         guard let parts = URLComponents(string: server), parts.scheme?.lowercased() == "nntps",
             let host = parts.host, parts.query == nil, parts.fragment == nil
@@ -78,6 +84,7 @@ public protocol ArticleSource: Sendable {
     /// Opens up to `connections` sockets ahead of demand. Sources without sockets ignore it.
     func warm(_ connections: Int) async
 }
+
 extension ArticleSource {
     public func promote(_ messageID: String) async {}
     public func warm(_ connections: Int) async {}
@@ -86,7 +93,10 @@ extension ArticleSource {
     {
         let lines = try await article(messageID, priority: priority)
         try Task.checkCancellation()
-        do { return try YEncDecoder.decode(bodyLines: lines) } catch { throw UsenetError.corrupt }
+        guard let segment = try? YEncDecoder.decode(bodyLines: lines), segment.isWellFormed else {
+            throw UsenetError.corrupt
+        }
+        return segment
     }
 }
 
@@ -95,24 +105,30 @@ public struct NZBSegment: Sendable, Equatable {
     public let messageID: String
     public let encodedBytes: Int
     public init(number: Int, messageID: String, encodedBytes: Int) {
-        self.number = number; self.messageID = messageID; self.encodedBytes = encodedBytes
+        self.number = number
+        self.messageID = messageID
+        self.encodedBytes = encodedBytes
     }
 }
+
 public struct NZBFile: Sendable, Identifiable {
     public let id: Int
     public let name: String
     public let segments: [NZBSegment]
     public init(id: Int, name: String, segments: [NZBSegment]) {
-        self.id = id; self.name = name; self.segments = segments
+        self.id = id
+        self.name = name
+        self.segments = segments
     }
 }
+
 public struct NZBManifest: Sendable {
     public let title: String?
     public let files: [NZBFile]
     public let passwords: [String]
-    public var password: String? { passwords.first }
     public init(title: String? = nil, files: [NZBFile], password: String? = nil, passwords: [String] = []) {
-        self.title = title; self.files = files
+        self.title = title
+        self.files = files
         self.passwords = ArchivePasswords.candidates(
             explicit: (password.map { [$0] } ?? []) + passwords, names: [title].compactMap { $0 })
     }
@@ -123,9 +139,12 @@ public struct VideoExtent: Sendable, Equatable {
     public let offset: Int64
     public let length: Int64
     public init(fileID: Int, offset: Int64, length: Int64) {
-        self.fileID = fileID; self.offset = offset; self.length = length
+        self.fileID = fileID
+        self.offset = offset
+        self.length = length
     }
 }
+
 public struct UsenetVideo: Sendable, Identifiable, Equatable {
     public let id: Int
     public let name: String
@@ -142,13 +161,23 @@ public struct UsenetVideo: Sendable, Identifiable, Equatable {
         default: "application/octet-stream"
         }
     }
+
     public init(id: Int, name: String, extents: [VideoExtent]) {
-        self.id = id; self.name = name; self.extents = extents; cipher = nil; plainLength = nil
+        self.id = id
+        self.name = name
+        self.extents = extents
+        cipher = nil
+        plainLength = nil
     }
+
     init(id: Int, name: String, extents: [VideoExtent], cipher: RARCipher?, plainLength: Int64?) {
-        self.id = id; self.name = name; self.extents = extents; self.cipher = cipher;
+        self.id = id
+        self.name = name
+        self.extents = extents
+        self.cipher = cipher
         self.plainLength = plainLength
     }
+
     static func isAuxiliary(_ name: String) -> Bool {
         let name = (name as NSString).lastPathComponent
         guard name.utf8.count <= 4096 else { return false }
@@ -164,5 +193,6 @@ public struct UsenetVideo: Sendable, Identifiable, Equatable {
 
 func checkedAdd(_ a: Int64, _ b: Int64) throws -> Int64 {
     let (result, overflow) = a.addingReportingOverflow(b)
-    guard !overflow, result >= 0, result <= 1 << 50 else { throw UsenetError.corrupt }; return result
+    guard !overflow, result >= 0, result <= 1 << 50 else { throw UsenetError.corrupt }
+    return result
 }

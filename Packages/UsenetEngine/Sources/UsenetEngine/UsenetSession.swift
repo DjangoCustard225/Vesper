@@ -42,6 +42,7 @@ public actor UsenetSession {
         self.readers = Dictionary(
             uniqueKeysWithValues: manifest.files.map { ($0.id, NZBFileReader(file: $0, cache: cache)) })
     }
+
     public func catalog(
         password: String? = nil, includingAuxiliaryVideos: Bool = false, selectedVideoIndex: Int? = nil
     ) async throws
@@ -100,7 +101,10 @@ public actor UsenetSession {
             var passwordFailure = UsenetError.encrypted
             // Try only supplied hints, sharing downloaded articles across attempts and archive sets.
             for keys in stores.isEmpty ? [nil] : stores.map({ Optional($0) }) {
-                do { videos = try await archive(volumes, keys: keys); break } catch UsenetError.encrypted {
+                do {
+                    videos = try await archive(volumes, keys: keys)
+                    break
+                } catch UsenetError.encrypted {
                     passwordFailure = .encrypted
                 } catch UsenetError.badPassword { passwordFailure = .badPassword }
             }
@@ -161,28 +165,83 @@ public actor UsenetSession {
         guard !videos.isEmpty else { throw UsenetError.noVideo }
         return videos
     }
+
     private func archive(_ volumes: [(Int, Int)], keys: RARKeyStore?) async throws -> [UsenetVideo] {
-        var scanned: [(Int, Int, RARVolume)] = []
-        // Eight metadata reads at a time, sharing the same bounded provider pool as playback.
-        try await withThrowingTaskGroup(of: (Int, Int, RARVolume).self) { group in
-            var cursor = 0
-            func schedule() {
-                guard cursor < volumes.count else { return }
-                let item = volumes[cursor], index = cursor; cursor += 1
-                let reader = readers[item.1]!
-                group.addTask { (index, item.1, try await StoredRAR.scan(reader, keys: keys)) }
-            }
-            for _ in 0..<min(8, volumes.count) { schedule() }
-            while let item = try await group.next() { scanned.append(item); schedule() }
+        let files = volumes.map(\.1)
+        let videos: [UsenetVideo]
+        if let layout = try await regularLayout(files, keys: keys) {
+            videos = layout
+        } else {
+            let scanned = try await scan(Array(files.indices), of: files, keys: keys)
+            videos = try StoredRAR.videos(files.indices.map { (files[$0], scanned[$0]!) }, startingAt: 0)
         }
-        scanned.sort { $0.0 < $1.0 }
-        let videos = try StoredRAR.videos(scanned.map { ($0.1, $0.2) }, startingAt: 0)
         for video in videos where video.cipher?.passwordChecked == false {
             let head = try await read(video: video, offset: 0, count: Int(min(video.length, 512)))
             guard Self.recognizesVideo(head) else { throw UsenetError.badPassword }
         }
         return videos
     }
+
+    /// Reads the headers of some volumes, many at once, as each costs a whole article.
+    private func scan(_ indices: [Int], of files: [Int], keys: RARKeyStore?) async throws -> [Int: RARVolume]
+    {
+        try await withThrowingTaskGroup(of: (Int, RARVolume).self) { group in
+            var cursor = 0, result: [Int: RARVolume] = [:]
+            func schedule() {
+                guard cursor < indices.count else { return }
+                let index = indices[cursor]
+                cursor += 1
+                let reader = readers[files[index]]!
+                group.addTask { (index, try await StoredRAR.scan(reader, keys: keys)) }
+            }
+            for _ in 0..<min(24, indices.count) { schedule() }
+            while let (index, volume) = try await group.next() {
+                result[index] = volume
+                schedule()
+            }
+            return result
+        }
+    }
+
+    /// The videos of an archive cut into equal volumes, worked out from a few of them, or nil when it
+    /// isn't cut that way. Reading every volume would download an article from each before playback, tens
+    /// of megabytes for a large release. The result is only used when the parts add up to exactly the
+    /// size the archive records for the video, so an odd volume anywhere is noticed.
+    private func regularLayout(_ files: [Int], keys: RARKeyStore?) async throws -> [UsenetVideo]? {
+        let last = files.count - 1
+        guard last >= 4, haveEqualSizes(Array(files[1..<last])) else { return nil }
+        // RAR5 numbers its volumes in their headers, which grow by a byte from the 128th on.
+        let longer = last > 128 ? 128 : nil
+        let samples = try await scan([0, 1, last] + (longer.map { [$0] } ?? []), of: files, keys: keys)
+        guard let first = samples[0]!.parts.last, first.after, !first.before, first.unpacked != nil,
+            UsenetVideo.isVideo(first.name), let final = samples[last]!.parts.first, final.before,
+            !final.after
+        else { return nil }
+        for index in [1, longer].compactMap({ $0 }) {
+            guard samples[index]!.parts.count == 1, let part = samples[index]!.parts.first, part.before,
+                part.after
+            else { return nil }
+        }
+        let volumes = files.indices.map { index in
+            (files[index], samples[index] ?? samples[longer.map { index > $0 ? $0 : 1 } ?? 1]!)
+        }
+        do { return try StoredRAR.videos(volumes, startingAt: 0) } catch UsenetError.corrupt {
+            return nil
+        } catch UsenetError.missingArticle { return nil }
+    }
+
+    /// Whether the NZB lists the same number of articles, and near enough bytes, for each of these files.
+    private func haveEqualSizes(_ ids: [Int]) -> Bool {
+        let wanted = Set(ids)
+        let files = manifest.files.filter { wanted.contains($0.id) }
+        guard files.count == ids.count, let first = files.first else { return false }
+        func size(_ file: NZBFile) -> Double { Double(file.segments.reduce(0) { $0 + $1.encodedBytes }) }
+        let expected = size(first)
+        return files.allSatisfy {
+            $0.segments.count == first.segments.count && abs(size($0) - expected) <= expected * 0.02
+        }
+    }
+
     public func read(video: UsenetVideo, offset: Int64, count: Int, priority: ArticlePriority = .playback)
         async throws -> Data
     {
@@ -196,6 +255,7 @@ public actor UsenetSession {
         consumption.removeAll { $0.0.duration(to: now) > .seconds(20) }
         return data
     }
+
     /// Bytes per second over the last 20 seconds of playback reads, once 4 seconds are measured.
     private var playbackRate: Double? {
         guard let first = consumption.first, let last = consumption.last else { return nil }
@@ -204,12 +264,14 @@ public actor UsenetSession {
         let seconds = Double(span.components.seconds) + Double(span.components.attoseconds) / 1e18
         return Double(consumption.dropFirst().reduce(0) { $0 + $1.1 }) / seconds
     }
+
     /// About 30 seconds of video ahead, bounded so the window fits comfortably in the cache.
     private var readAhead: Int {
         let ceiling = max(16 * 1024 * 1024, min(256 * 1024 * 1024, cacheLimit / 2))
         guard let rate = playbackRate else { return min(NZBFileReader.readAheadBytes, ceiling) }
         return Int(min(Double(ceiling), max(32 * 1024 * 1024, rate * 30)))
     }
+
     public var statistics: UsenetStreamingStatistics {
         get async {
             UsenetStreamingStatistics(
@@ -217,19 +279,22 @@ public actor UsenetSession {
                 playbackRate: playbackRate, firstRead: firstRead)
         }
     }
+
     /// Starts downloading what a player reads first: the start of the file and, for containers
     /// that keep their index at the end, the tail.
     public func warmUp(video: UsenetVideo, head: Int64 = 16 * 1024 * 1024, tail: Int64 = 8 * 1024 * 1024)
         async
     {
         guard !stopped, video.length > 0 else { return }
-        openedAt = clock.now; firstRead = nil
+        openedAt = clock.now
+        firstRead = nil
         let head = min(video.length, head)
         let tailStart = max(head, video.length - tail)
         for (offset, length) in [(Int64(0), head), (tailStart, video.length - tailStart)] where length > 0 {
             await prefetch(video: video, offset: offset, length: length)
         }
     }
+
     private func prefetch(video: UsenetVideo, offset: Int64, length: Int64) async {
         var logical: Int64 = 0
         let end = offset + length
@@ -243,6 +308,7 @@ public actor UsenetSession {
             if logical >= end { break }
         }
     }
+
     private func decodedRead(_ video: UsenetVideo, _ offset: Int64, _ count: Int, _ priority: ArticlePriority)
         async throws -> Data
     {
@@ -263,6 +329,7 @@ public actor UsenetSession {
         }
         return try await physical(video: video, offset: offset, count: Int(end - offset), priority: priority)
     }
+
     private func physical(video: UsenetVideo, offset: Int64, count: Int, priority: ArticlePriority)
         async throws -> Data
     {
@@ -282,7 +349,8 @@ public actor UsenetSession {
                         offset: extent.offset + cursor - logical, count: amount, priority: priority,
                         readAhead: ahead)
                     guard data.count == amount else { throw UsenetError.missingArticle }
-                    result.append(data); cursor += Int64(amount)
+                    result.append(data)
+                    cursor += Int64(amount)
                 }
                 // Near the end of one RAR volume, carry the read-ahead into the next so playback
                 // does not stall at the boundary.
@@ -298,11 +366,17 @@ public actor UsenetSession {
             logical = next
             if logical >= end { break }
         }
-        guard result.count == end - offset else { throw UsenetError.missingArticle }; return result
+        guard result.count == end - offset else { throw UsenetError.missingArticle }
+        return result
     }
+
     public func stop() async {
-        stopped = true; for keys in keyStores { await keys.clear() }; keyStores = []; await cache.stop()
+        stopped = true
+        for keys in keyStores { await keys.clear() }
+        keyStores = []
+        await cache.stop()
     }
+
     private static func recognizesVideo(_ data: Data) -> Bool {
         if data.starts(with: [0x1a, 0x45, 0xdf, 0xa3]) { return true }
         if data.count >= 12, data.starts(with: Data("RIFF".utf8)),
@@ -358,7 +432,8 @@ public enum UsenetSelection {
     {
         var values = videos
         if let index = fileIndex {
-            guard videos.indices.contains(index) else { throw UsenetError.noVideo }; values = [videos[index]]
+            guard videos.indices.contains(index) else { throw UsenetError.noVideo }
+            values = [videos[index]]
         }
         if let pattern, !pattern.isEmpty {
             var text = pattern, options: NSRegularExpression.Options = []
@@ -379,6 +454,7 @@ public enum UsenetSelection {
                         != nil
             }
         }
-        guard !values.isEmpty else { throw UsenetError.noVideo }; return values
+        guard !values.isEmpty else { throw UsenetError.noVideo }
+        return values
     }
 }

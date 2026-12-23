@@ -18,8 +18,7 @@ struct PosterCard: View {
                     Artwork(
                         url: item.poster,
                         decodeSize: ArtworkDecodeSize(
-                            width: geometry.size.width, height: geometry.size.height, scale: displayScale),
-                        fallback: ArtworkFallback.poster(for: item))
+                            width: geometry.size.width, height: geometry.size.height, scale: displayScale))
                 }
             }
             .clipShape(RoundedRectangle(cornerRadius: Design.posterCornerRadius, style: .continuous))
@@ -70,13 +69,10 @@ struct MediaGrid: View {
     var onSelect: ((MediaItem) -> Void)? = nil
     var onViewDetails: ((MediaItem) -> Void)? = nil
     var showsDownloadProgress = false
-    /// Where an `onSelect` caller's own navigation zooms from. Links the grid makes itself use its own.
-    var zoomNamespace: Namespace.ID? = nil
     @State private var prefetch = ArtworkPrefetchState()
     @Environment(\.displayScale) private var displayScale
     @State private var availableWidth: CGFloat = 0
     @Environment(\.posterWidth) private var posterWidth
-    @Namespace private var zoom
 
     private var decodeSize: ArtworkDecodeSize? {
         guard availableWidth > 0 else { return nil }
@@ -94,19 +90,13 @@ struct MediaGrid: View {
                         Button {
                             onSelect(item)
                         } label: {
-                            if let zoomNamespace {
-                                PosterCard(item: item, showsDownloadProgress: showsDownloadProgress)
-                                    .zoomSource(item.key, in: zoomNamespace)
-                            } else {
-                                PosterCard(item: item, showsDownloadProgress: showsDownloadProgress)
-                            }
+                            PosterCard(item: item, showsDownloadProgress: showsDownloadProgress)
                         }
                     } else {
                         NavigationLink {
-                            DetailView(item: item).zoomTransition(from: item.key, in: zoom)
+                            DetailView(item: item)
                         } label: {
                             PosterCard(item: item, showsDownloadProgress: showsDownloadProgress)
-                                .zoomSource(item.key, in: zoom)
                         }
                     }
                 }.buttonStyle(.plain).hoverEffect(.lift)
@@ -137,8 +127,11 @@ private struct MediaGridPrefetch: ViewModifier {
     let size: ArtworkDecodeSize?
 
     func body(content: Content) -> some View {
-        content.prefetchArtwork(size == nil ? [] : prefetch.urls(items), size: size)
-            .preparesTitlePages(prefetch.visibleItems(items))
+        content.prefetchArtwork(
+            size == nil ? [] : prefetch.urls(items), size: size,
+            later: size == nil ? [] : prefetch.later(items)
+        )
+        .preparesTitlePages(prefetch.visibleItems(items))
     }
 }
 
@@ -200,11 +193,11 @@ private struct LibraryPosterAccessibility: View {
             networkAvailable: store.downloads.networkAvailable, canTransfer: store.downloads.canTransfer,
             work: progress.work)
         guard
-            let fraction = presentation.fraction(
-                bytes: progress.bytes, total: progress.total, work: progress.work)
+            let fraction = presentation.fraction(progress)
         else { return state }
         return "\(state), \(Int((fraction * 100).rounded(.down))) percent"
     }
+
     var body: some View {
         Text(item.name).accessibilityLabel(item.name)
             .accessibilityValue(

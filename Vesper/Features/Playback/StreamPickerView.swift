@@ -1,6 +1,6 @@
 import SwiftUI
-import VesperCore
 import UsenetEngine
+import VesperCore
 
 enum StreamPickerIntent { case playback, download }
 
@@ -8,19 +8,6 @@ enum StreamPickerIntent { case playback, download }
     var active = false
     /// Mirrors the picker's launch task so it can be cancelled when the picker is torn down.
     @ObservationIgnored var task: Task<Void, Never>?
-}
-
-/// `onDisappear` also fires while the preparation cover hides the picker, so it cannot tell
-/// "covered" from "gone". This view is only dismantled when the picker itself is removed.
-private struct LaunchLifetime: UIViewRepresentable {
-    let status: UsenetLaunchStatus
-    func makeCoordinator() -> UsenetLaunchStatus { status }
-    func makeUIView(context: Context) -> UIView { UIView() }
-    func updateUIView(_ view: UIView, context: Context) {}
-    static func dismantleUIView(_ view: UIView, coordinator: UsenetLaunchStatus) {
-        coordinator.task?.cancel()
-        coordinator.task = nil
-    }
 }
 
 struct StreamPickerView: View {
@@ -43,6 +30,10 @@ struct StreamPickerView: View {
         return (indexer.releases + packs.releases).filter { seen.insert($0.id).inserted }
     }
     private var loading: Bool { model.loading || indexer.loading || packs.loading }
+    private var offersUsenet: Bool {
+        nzbfinder.enabled || model.result.options.contains { $0.source.nzbUrl != nil }
+    }
+
     private var episodeTarget: UsenetEpisodeTarget? {
         guard let episode = video.episode, let season = episode.season, let number = episode.episode else {
             return nil
@@ -67,9 +58,18 @@ struct StreamPickerView: View {
     @State private var usenet = UsenetPlaybackCoordinator()
     private enum PlaybackHandoff {
         case player(VideoPlayer)
+        case sources
         case episode(Episode)
     }
     @State private var pendingHandoff: PlaybackHandoff?
+    /// The source being looked for, to resume from without showing the list.
+    @State private var resuming: RememberedSource?
+    /// It was found and is starting or playing.
+    @State private var resumed = false
+    /// The player is closing, and this list with it. Nothing of the list shows meanwhile, so what comes
+    /// into view behind the player is the page it was opened from.
+    @State private var leaving = false
+    @State private var resumeNote: String?
     private let episodes: [Episode]
     private let details: MetadataEnrichment?
 
@@ -86,44 +86,90 @@ struct StreamPickerView: View {
 
     var body: some View {
         picker.allowsLandscape()
+            .opacity(leaving ? 0 : 1)
+            .presentationBackground(leaving ? Color.clear : Design.background)
+            .onChange(of: playerOpen) { wasOpen, open in
+                guard wasOpen, !open, pendingHandoff == nil, !downloadRouter.goesOn else { return }
+                leaving = true
+            }
+            .task(id: leaving) {
+                // Never leave an invisible list behind, should the player end some other way.
+                guard leaving else { return }
+                try? await Task.sleep(for: .seconds(2))
+                if !Task.isCancelled { leaving = false }
+            }
+    }
+
+    private var playerOpen: Bool {
+        playbackRequest != nil || usenet.request != nil || downloadRouter.request != nil
+    }
+
+    /// Back to the page this list was opened from, without the list sliding away on the way.
+    private func leave() {
+        leaving = true
+        var transaction = Transaction()
+        transaction.disablesAnimations = true
+        withTransaction(transaction) { dismiss() }
     }
 
     private var picker: some View {
         NavigationStack {
-            sources.accessibilityHidden(launchingUsenet || usenet.preparing).navigationTitle(
-                intent == .download ? "Choose a download" : "Choose a stream"
-            )
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar(launchingUsenet || usenet.preparing ? .hidden : .visible, for: .navigationBar)
-            .toolbar { ToolbarItem(placement: .topBarTrailing) { Button(role: .close) { dismiss() } } }
-            .task(id: video.id + store.addonRevision.uuidString) { await load() }
-            .task(id: video.id + nzbfinder.revision.uuidString) { await loadNZBFinder() }
-            .onChange(of: store.addonRevision) { _, _ in launchTask?.cancel() }
-            .onChange(of: video.id) { _, _ in query = "" }
-            .onDisappear {
-                model.cancel()
-                indexer.cancel(); packs.cancel()
-                if !preparationPresented { launchTask?.cancel() }
-            }
-            .background {
-                BuiltInPlayerPresentation(
-                    request: $playbackRequest, gesturePreferences: store.playerGestures,
-                    players: store.availablePlayers,
-                    onDismiss: finishPlayback
-                ) { player in
-                    pendingHandoff = .player(player)
-                    playbackRequest = nil
+            sources.accessibilityHidden(launchingUsenet || usenet.preparing || resumesSource)
+                .overlay {
+                    if resumesSource {
+                        ResumingSourceView(media: media, subtitle: video.title, chooseAnother: stopResuming)
+                            .transition(.opacity)
+                    }
                 }
-            }
-            .alert(
-                intent == .download ? "Unable to download" : "Unable to play",
-                isPresented: Binding(
-                    get: { error != nil && !preparationPresented }, set: { if !$0 { error = nil } })
-            ) {
-                Button("OK") { error = nil }
-            } message: {
-                Text(error ?? "")
-            }
+                .animation(reduceMotion ? nil : .easeOut(duration: 0.2), value: resumesSource)
+                .navigationTitle(
+                    resumesSource ? "" : intent == .download ? "Download" : "Choose a stream"
+                )
+                .onChange(of: video.id, initial: true) { _, _ in lookForLastSource() }
+                .onChange(of: resumeProgress) { _, _ in resumeIfFound() }
+                .onChange(of: error ?? usenet.error) { _, failure in
+                    guard let failure else { return }
+                    resumed = false
+                    error = nil
+                    usenet.error = nil
+                    // An open player says so itself.
+                    if !playerOpen {
+                        NoticePill.error(
+                            failure, title: intent == .download ? "Unable to Download" : "Unable to Play")
+                    }
+                }
+                .task(id: resuming) {
+                    // An add-on that never answers shouldn't keep the rest of the list from view.
+                    guard resuming != nil else { return }
+                    try? await Task.sleep(for: .seconds(15))
+                    if !Task.isCancelled { stopResuming() }
+                }
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar(launchingUsenet || usenet.preparing ? .hidden : .visible, for: .navigationBar)
+                .toolbar { ToolbarItem(placement: .topBarTrailing) { Button(role: .close) { dismiss() } } }
+                .task(id: video.id + store.addonRevision.uuidString) { await load() }
+                .task(id: video.id + nzbfinder.revision.uuidString) { await loadNZBFinder() }
+                .onChange(of: store.addonRevision) { _, _ in launchTask?.cancel() }
+                .onChange(of: offersUsenet, initial: true) { _, offered in
+                    if offered, intent == .playback { UsenetService.shared.warmUp() }
+                }
+                .onChange(of: video.id) { _, _ in query = "" }
+                .onDisappear {
+                    model.cancel()
+                    indexer.cancel()
+                    packs.cancel()
+                    if !preparationPresented { launchTask?.cancel() }
+                }
+                .background {
+                    BuiltInPlayerPresentation(
+                        request: $playbackRequest, gesturePreferences: store.playerGestures,
+                        players: store.availablePlayers,
+                        onDismiss: finishPlayback
+                    ) { player in
+                        pendingHandoff = .player(player)
+                        playbackRequest = nil
+                    }
+                }
         }
         .onChange(of: launchingUsenet || usenet.preparing) { _, preparing in
             if preparing { preparationPresented = true }
@@ -144,10 +190,14 @@ struct StreamPickerView: View {
                 ), onDismiss: { if preparationPresented { preparationPresented = false } })
         }
         .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: launchingUsenet || usenet.preparing)
-        .background { LaunchLifetime(status: launchStatus).frame(width: 0, height: 0) }
-        .downloadedPlayback(downloadRouter, knownEpisodes: episodes)
+        // The preparation cover also hides the picker, so `onDisappear` can't tell covered from gone.
+        .onRemoval { [launchStatus] in
+            launchStatus.task?.cancel()
+            launchStatus.task = nil
+        }
+        .downloadedPlayback(downloadRouter, knownEpisodes: episodes, onDismiss: leave)
         .usenetPlayback(
-            usenet, showsErrorAlert: false, presentationReady: !preparationPresented,
+            usenet, presentationReady: !preparationPresented,
             onDismiss: finishPlayback
         )
         .fullNameSheet($fullName)
@@ -168,8 +218,11 @@ struct StreamPickerView: View {
                 Text(media.name).font(.title3.bold())
                 if let title = video.title { Text(title).font(.subheadline).foregroundStyle(.secondary) }
             }.frame(maxWidth: .infinity, alignment: .leading).padding(.vertical, 10)
+            if let resumeNote {
+                Label(resumeNote, systemImage: "info.circle").font(.subheadline).foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, alignment: .leading).padding(.bottom, 10)
+            }
             if !options.isEmpty || !query.isEmpty { searchField }
-            if let error = usenet.error { ErrorNotice(message: error) }
             if model.loading {
                 ProgressView("Finding streams…").frame(maxWidth: .infinity).padding(.vertical, 30)
             }
@@ -197,7 +250,6 @@ struct StreamPickerView: View {
             }
             if !loading && options.isEmpty && indexer.error == nil && packs.error == nil
                 && result.failures.isEmpty
-                && usenet.error == nil
             {
                 VStack(spacing: 12) {
                     ContentUnavailableView(
@@ -206,7 +258,7 @@ struct StreamPickerView: View {
                         description: Text(
                             nzbfinder.enabled
                                 ? "No matching releases were returned for this movie or episode."
-                                : "Install a stream add-on or enable NZBFinder in Settings → Usenet."
+                                : "Add a source in Settings → Sources."
                         ))
                     Button("Try again") {
                         Task {
@@ -224,7 +276,9 @@ struct StreamPickerView: View {
                     .frame(maxWidth: .infinity).padding(.vertical, 24)
             }
             if !visible.isEmpty {
-                Text("Available sources").font(.headline).padding(.horizontal, 2).padding(.top, 12).padding(
+                Text(intent == .download ? "Choose a version" : "Available sources").font(.headline).padding(
+                    .horizontal, 2
+                ).padding(.top, 12).padding(
                     .bottom, 4)
                 ForEach(visible) { option in
                     SourceResultCard(
@@ -280,6 +334,7 @@ struct StreamPickerView: View {
         return DownloadPolicy.supportsUsenet(option.source, live: live)
             || (try? DownloadPolicy.url(for: option.source, live: live)) != nil
     }
+
     /// Sources whose name, details or add-on contain every word typed in the search field.
     private static func matching(_ options: [StreamOption], query: String) -> [StreamOption] {
         let terms = query.split(whereSeparator: \.isWhitespace).map(String.init)
@@ -310,6 +365,7 @@ struct StreamPickerView: View {
         .padding(.horizontal, 16).padding(.vertical, 12)
         .glassEffect(.regular, in: Capsule())
     }
+
     private func download(_ option: StreamOption) {
         guard !launching else { return }
         launching = true
@@ -318,12 +374,25 @@ struct StreamPickerView: View {
             do {
                 try await store.downloads.enqueue(media: media, video: video, option: option)
                 store.addToLibrary(media)
-                Haptics.play(.success)
+                confirmDownload()
                 dismiss()
             } catch {
-                Haptics.play(.error)
                 self.error = error.localizedDescription
             }
+        }
+    }
+
+    /// Says that the download is on its way, or why it has to wait.
+    private func confirmDownload() {
+        let name = [media.name, video.title].compactMap { $0 }.reduce(into: [String]()) {
+            if !$0.contains($1) { $0.append($1) }
+        }.joined(separator: " · ")
+        if store.downloads.record(for: media, video: video)?.phase == .completed {
+            NoticePill.success(name, title: "Already Downloaded")
+        } else if !store.downloads.canTransfer {
+            NoticePill.success(name, title: "Will Download on Wi-Fi")
+        } else {
+            NoticePill.success(name, title: "Downloading")
         }
     }
 
@@ -335,8 +404,65 @@ struct StreamPickerView: View {
         }
     }
 
+    // MARK: - Resuming from the last source
+
+    private var resumesSource: Bool { resuming != nil || resumed }
+
+    private var foundOptions: [StreamOption] {
+        model.result.options + indexerReleases.map(\.streamOption)
+    }
+
+    /// Whether the list that would have the source is still on its way.
+    private var stillLooking: Bool {
+        guard resuming?.release != nil else { return model.searching }
+        return nzbfinder.enabled && indexer.error == nil
+            && (!indexer.hasSearched || indexer.loading || packs.loading)
+    }
+
+    /// Changes as sources arrive, only while one is being looked for.
+    private var resumeProgress: [String]? {
+        resuming == nil ? nil : foundOptions.map(\.id) + [String(stillLooking)]
+    }
+
+    private func lookForLastSource() {
+        resumeNote = nil
+        resumed = false
+        guard intent == .playback, video.embedded == nil else { return }
+        let source = store.rememberedSource(for: media, videoID: video.id)
+        if let release = source?.nzbRelease, nzbfinder.enabled {
+            // Its ID is all that's needed, so there is no list to wait for.
+            resumed = true
+            play(release.streamOption)
+        } else {
+            resuming = source
+        }
+    }
+
+    private func resumeIfFound() {
+        guard let source = resuming else { return }
+        if let option = source.match(in: foundOptions, anyAddon: !stillLooking) {
+            resuming = nil
+            resumed = true
+            play(option)
+        } else if !stillLooking {
+            resuming = nil
+            resumeNote = "The source you used last isn’t available now."
+        }
+    }
+
+    private func stopResuming() {
+        resuming = nil
+        guard resumed else { return }
+        resumed = false
+        cancelUsenetPreparation()
+    }
+
     private func loadNZBFinder(refresh: Bool = false) async {
-        guard nzbfinder.enabled else { indexer.clear(); packs.clear(); return }
+        guard nzbfinder.enabled else {
+            indexer.clear()
+            packs.clear()
+            return
+        }
         do {
             let context = try NZBSearchContext(media: media, episode: video.episode, details: details)
             let service = nzbfinder
@@ -352,7 +478,10 @@ struct StreamPickerView: View {
                 packs.clear()
             }
             await individual
-        } catch { indexer.clear(error: error.localizedDescription); packs.clear() }
+        } catch {
+            indexer.clear(error: error.localizedDescription)
+            packs.clear()
+        }
     }
 
     private func cancelUsenetPreparation() {
@@ -361,6 +490,7 @@ struct StreamPickerView: View {
         launchTask = nil
         launching = false
         launchingUsenet = false
+        resumed = false
         usenet.cancel()
     }
 
@@ -373,7 +503,10 @@ struct StreamPickerView: View {
         launchingUsenet = option.nzbRelease != nil || option.source.nzbUrl != nil
         launchTask = Task {
             defer {
-                if launchRevision == revision { launching = false; launchingUsenet = false }
+                if launchRevision == revision {
+                    launching = false
+                    launchingUsenet = false
+                }
             }
             do {
                 if let release = option.nzbRelease {
@@ -382,7 +515,7 @@ struct StreamPickerView: View {
                         name: release.title, episodeTarget: episodeTarget,
                         fetch: { try await nzbfinder.nzb(release) }
                     ) { url, file in
-                        makeUsenetPlaybackRequest(url, file: file)
+                        makeUsenetPlaybackRequest(url, file: file, option: option)
                     }
                     return
                 }
@@ -391,12 +524,12 @@ struct StreamPickerView: View {
                 if case .usenet = try StreamResolver.resolve(source) {
                     playbackOption = option
                     await usenet.prepare(source: source, episodeTarget: episodeTarget) { url, file in
-                        makeUsenetPlaybackRequest(url, file: file)
+                        makeUsenetPlaybackRequest(url, file: file, option: option)
                     }
                 } else {
                     open(source, option: option, player: player)
                 }
-            } catch is CancellationError {} catch {
+            } catch is CancellationError { if launchRevision == revision { resumed = false } } catch {
                 guard !Task.isCancelled, launchRevision == revision else { return }
                 self.error = error.localizedDescription
                 if error is PlaybackError { await load() }
@@ -417,12 +550,25 @@ struct StreamPickerView: View {
                 }
                 if player.isInternal {
                     playbackOption = option
-                    playbackRequest = makePlaybackRequest(url)
+                    var request = makePlaybackRequest(url, option: option)
+                    request.reopen = { [store, media, video] in
+                        guard
+                            let fresh = await store.refetchedSource(
+                                option, type: media.type, videoID: video.id),
+                            case .native(let link) = try? StreamResolver.resolve(fresh)
+                        else { return url }
+                        return link
+                    }
+                    playbackRequest = request
                     return
                 }
+                resumed = false
                 let launch = try player.launchURL(for: url)
                 openURL(launch) { accepted in
-                    if !accepted {
+                    if accepted {
+                        // The page is what's here to come back to from the other app.
+                        leave()
+                    } else {
                         store.refreshPlayers()
                         error = "Couldn’t open \(player.title). Install it or select another player."
                     }
@@ -430,22 +576,28 @@ struct StreamPickerView: View {
             case .usenet:
                 error = "Use the built-in player for Usenet sources."
             case .external(let url):
+                resumed = false
                 openURL(url) { accepted in
                     if !accepted { error = "Couldn’t open the external link." }
                 }
             }
         } catch { self.error = error.localizedDescription }
     }
-    private func makeUsenetPlaybackRequest(_ url: URL, file: UsenetVideo) -> PlaybackRequest {
-        guard media.type == "series" else { return makePlaybackRequest(url) }
+
+    private func makeUsenetPlaybackRequest(_ url: URL, file: UsenetVideo, option: StreamOption)
+        -> PlaybackRequest
+    {
+        guard media.type == "series" else { return makePlaybackRequest(url, option: option) }
         if let selected = video.matchingUsenetFile(file, episodes: episodes) {
-            return makePlaybackRequest(url, selection: selected)
+            return makePlaybackRequest(url, option: option, selection: selected)
         }
         // Unknown filenames remain playable without guessing resume, subtitle or tracking IDs.
         return PlaybackRequest(url: url, title: media.name, subtitle: file.name)
     }
 
-    private func makePlaybackRequest(_ url: URL, selection: VideoSelection? = nil) -> PlaybackRequest {
+    private func makePlaybackRequest(_ url: URL, option: StreamOption, selection: VideoSelection? = nil)
+        -> PlaybackRequest
+    {
         let video = selection ?? self.video
         return PlaybackRequest(
             url: url, title: media.name, subtitle: video.title,
@@ -457,6 +609,7 @@ struct StreamPickerView: View {
             resumeSeconds: store.watchProgress.resumePosition(for: media, videoID: video.id),
             onProgress: { [store, media, video] update in
                 store.recordPlayback(media: media, video: video, update: update)
+                store.noteSource(option, for: media, videoID: video.id, finished: update.isComplete)
             },
             onScrobble: { [store, media, video] event in
                 store.scrobble(event, media: media, videoID: video.id)
@@ -465,11 +618,13 @@ struct StreamPickerView: View {
                 try await store.nextEpisode(
                     for: media, video: video, knownEpisodes: episodes, details: details)
             },
+            onChooseSource: { pendingHandoff = .sources },
             onNextEpisode: { episode in pendingHandoff = .episode(episode) },
             loadSegments: { [store, media, video, episodes] in
                 try await store.playbackSegments(for: media, video: video, knownEpisodes: episodes)
             }, introSkippingEnabled: { [store] in store.showSkipIntro })
     }
+
     private func finishPlayback() {
         let option = playbackOption
         let handoff = pendingHandoff
@@ -477,6 +632,7 @@ struct StreamPickerView: View {
         pendingHandoff = nil
         switch handoff {
         case .episode(let episode):
+            resumed = false
             downloadRouter.route(
                 media: media, video: VideoSelection(episode: episode), store: store, knownEpisodes: episodes
             ) {
@@ -484,8 +640,11 @@ struct StreamPickerView: View {
             }
         case .player(let player):
             // Refresh expiring provider URLs before retries or external handoffs.
+            resumed = false
             if let option { play(option, player: player) }
-        case nil: break
+        case .sources: resumed = false
+        // Closing the player always goes back to the page, however the video was started.
+        case nil: leave()
         }
     }
 }

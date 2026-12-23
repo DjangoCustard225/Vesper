@@ -28,8 +28,6 @@ enum GaloisField16 {
         return (log, antilog)
     }()
 
-    @inline(__always) static func add(_ a: UInt16, _ b: UInt16) -> UInt16 { a ^ b }
-
     @inline(__always) static func multiply(_ a: UInt16, _ b: UInt16) -> UInt16 {
         if a == 0 || b == 0 { return 0 }
         var sum = Int(tables.log[Int(a)]) + Int(tables.log[Int(b)])
@@ -55,9 +53,7 @@ enum GaloisField16 {
     /// 2^k — the antilog, used to derive input-block base constants.
     static func antilog(_ k: Int) -> UInt16 { tables.antilog[k % limit] }
 
-    /// Whether `k` is a valid logbase for an input-block constant (par2: gcd(65535, k) == 1).
-    static func isValidLogBase(_ k: Int) -> Bool { gcd(limit, k) == 1 }
-
+    /// An input-block constant's logbase is valid when its gcd with `limit` is 1.
     static func gcd(_ a: Int, _ b: Int) -> Int {
         var (a, b) = (a, b)
         while b != 0 { (a, b) = (b, a % b) }

@@ -1,63 +1,76 @@
 import SwiftUI
-import VesperCore
 import UserNotifications
+import VesperCore
 
 struct DownloadsSettingsView: View {
     @Environment(AppStore.self) private var store
+    /// Left out when this was opened from the downloads themselves.
+    var linksToDownloads = true
     @State private var deleting = false
+
+    private var waiting: Int { store.downloads.records.count { $0.phase != .completed } }
+
     var body: some View {
         @Bindable var httpOptions = HTTPDownloadOptions.shared
         @Bindable var options = UsenetDownloadOptions.shared
         Form {
-            Section {
-                NavigationLink("Transfer Queue") { DownloadQueueView() }
-            }
-            Section {
-                Toggle("Parallel Downloads", isOn: $httpOptions.parallel)
-            } header: {
-                Text("HTTP")
-            } footer: {
-                Text(
-                    "Applies to new downloads. Uses up to four connections for supported files. Background processing continues when allowed by iOS."
-                )
-            }
-            Section("Usenet") {
-                LabeledContent("Bandwidth Limit (KB/s)") {
-                    TextField("Unlimited", value: $options.bandwidthKBps, format: .number).keyboardType(
-                        .numberPad
-                    ).multilineTextAlignment(.trailing)
+            DownloadStorageSection()
+            if linksToDownloads {
+                Section {
+                    NavigationLink {
+                        DownloadsView()
+                    } label: {
+                        LabeledContent("Show Downloads", value: waiting == 0 ? "" : "\(waiting) in progress")
+                    }
+                } footer: {
+                    Text("Also at the top of your Library.")
                 }
-                Toggle("Repair Damaged Files", isOn: $options.repair)
-                Toggle("Keep Screen Awake", isOn: $options.keepAwake)
-                    .onChange(of: options.keepAwake) { _, _ in store.downloads.updateUsenetIdleTimer() }
-                Toggle("Completion Notifications", isOn: $options.notifications)
-                    .onChange(of: options.notifications) { _, enabled in
-                        if enabled {
-                            UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound])
-                            { granted, _ in
-                                if !granted {
-                                    Task { @MainActor in UsenetDownloadOptions.shared.notifications = false }
-                                }
+            }
+            Section("Network") {
+                SettingsToggle(
+                    "Use Mobile Data", detail: "Download without Wi-Fi",
+                    isOn: Binding(
+                        get: { store.downloads.allowsCellular }, set: { store.downloads.setCellular($0) }))
+                SettingsToggle(
+                    "Faster Downloads", detail: "Use several connections at once",
+                    isOn: $httpOptions.parallel)
+            }
+            Section("Usenet Downloads") {
+                Picker("Speed Limit", selection: $options.bandwidthKBps) {
+                    Text("None").tag(0)
+                    ForEach(speeds(including: options.bandwidthKBps), id: \.self) { speed in
+                        Text(
+                            (Double(speed) / 1024).formatted(.number.precision(.fractionLength(0...1)))
+                                + " MB/s"
+                        )
+                        .tag(speed)
+                    }
+                }
+                SettingsToggle(
+                    "Repair Damaged Files",
+                    detail: "Fix missing parts when possible",
+                    isOn: $options.repair)
+                SettingsToggle(
+                    "Keep Screen On", detail: "Downloads pause when it locks",
+                    isOn: $options.keepAwake
+                )
+                .onChange(of: options.keepAwake) { _, _ in store.downloads.updateUsenetIdleTimer() }
+                SettingsToggle(
+                    "Notify When Finished", isOn: $options.notifications
+                )
+                .onChange(of: options.notifications) { _, enabled in
+                    if enabled {
+                        UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) {
+                            @Sendable granted, _ in
+                            if !granted {
+                                Task { @MainActor in UsenetDownloadOptions.shared.notifications = false }
                             }
                         }
                     }
+                }
             }
 
             Section {
-                Toggle(
-                    "Allow Cellular Downloads",
-                    isOn: Binding(
-                        get: { store.downloads.allowsCellular }, set: { store.downloads.setCellular($0) }))
-            }
-            Section {
-                LabeledContent(
-                    "Storage Used",
-                    value: ByteCountFormatter.string(
-                        fromByteCount: store.downloads.usedBytes, countStyle: .file))
-                LabeledContent(
-                    "Partial Transfers (estimated)",
-                    value: ByteCountFormatter.string(
-                        fromByteCount: store.downloads.partialBytes, countStyle: .file))
                 Button("Delete All Downloads", role: .destructive) { deleting = true }.disabled(
                     store.downloads.records.isEmpty)
             }
@@ -70,5 +83,10 @@ struct DownloadsSettingsView: View {
                     store.downloads.requestRemove(Set(store.downloads.records.map(\.id)))
                 }
             }
+    }
+
+    /// The usual choices, and whatever is set now.
+    private func speeds(including current: Int) -> [Int] {
+        Set([1, 2, 5, 10, 25, 50].map { $0 * 1024 } + [current]).subtracting([0]).sorted()
     }
 }

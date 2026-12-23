@@ -26,6 +26,7 @@ public final class WatchProgressController {
     /// `UpNext.homeSeeds(in: state)`, kept the same way. A playback checkpoint rarely changes it.
     public private(set) var upNextSeeds: [UpNext.Seed] = []
     public var error: String?
+    @ObservationIgnored private let repository: WatchProgressRepository
     @ObservationIgnored private let writer: WatchProgressWriter
     @ObservationIgnored private var pendingSave: (id: UUID, task: Task<Bool, Never>)?
     @ObservationIgnored private var writable = true
@@ -35,6 +36,7 @@ public final class WatchProgressController {
     /// up. Until it finishes, `state` is empty; changes queue behind the load, and
     /// `waitUntilLoaded()` or `flush()` wait for it.
     public init(repository: WatchProgressRepository, loadInBackground: Bool = false) {
+        self.repository = repository
         writer = WatchProgressWriter(repository: repository)
         guard loadInBackground else {
             apply(Result { try Self.load(repository) })
@@ -84,6 +86,21 @@ public final class WatchProgressController {
 
     /// Returns once saved progress has been read.
     public func waitUntilLoaded() async { _ = await loading?.value }
+
+    /// Reads the file again if it couldn't be read before, as when Vesper was started while the device
+    /// was still locked after a restart. Changes stay refused until it has been read.
+    public func retryLoading() async {
+        await flush()
+        guard !writable else { return }
+        let repository = repository
+        let result = await Task.detached(priority: .userInitiated) {
+            Result { try Self.load(repository) }
+        }.value
+        guard !writable else { return }
+        writable = true
+        error = nil
+        apply(result)
+    }
 
     public func isWatched(_ media: MediaItem, episode: Episode? = nil) -> Bool {
         statusIndex.isWatched(media, episode: episode)

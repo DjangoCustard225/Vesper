@@ -1,4 +1,5 @@
 import Foundation
+
 #if canImport(FoundationNetworking)
 import FoundationNetworking
 #endif
@@ -32,7 +33,7 @@ public actor TraktClient {
         // Requests carry the account token, so never follow a redirect with it, as the other clients do.
         let session =
             session
-            ?? URLSession(configuration: .ephemeral, delegate: TMDBRedirectGuard(), delegateQueue: nil)
+            ?? URLSession(configuration: .ephemeral, delegate: RedirectGuard(), delegateQueue: nil)
         self.session = session
         transport = HTTPTransport(session: session, diagnostics: diagnostics)
     }
@@ -78,9 +79,6 @@ public actor TraktClient {
         guard !value.user.id.isEmpty else { throw TraktError.invalidResponse }
         return value.user
     }
-
-    /// Whether the client holds an account token.
-    public var hasTokens: Bool { tokens != nil }
 
     /// Takes tokens read after launch, for when Keychain was still locked as the app started.
     public func adopt(_ value: TraktTokens) {
@@ -208,7 +206,7 @@ public actor TraktClient {
             struct Result: Decodable { let action: String }
             let data = try await request("scrobble/" + action.rawValue, method: "POST", encodedBody: body)
             let result = try decode(Result.self, data)
-            let expected = action == .stop ? ["scrobble", "pause"] : [action.rawValue]
+            let expected = action == .stop ? ["scrobble", "stop", "pause"] : [action.rawValue]
             guard expected.contains(result.action) else { throw TraktError.invalidResponse }
         } catch TraktError.http(409) where action == .stop {
             // Trakt rejected a duplicate completion; it is already represented in history.
@@ -229,7 +227,10 @@ public actor TraktClient {
         }
         // Reconcile a queued addition before retrying: /sync/history does not deduplicate timestamps.
         if change.watched, try await alreadyApplied(change, title: title) { return }
-        struct Item: Encodable { let ids: TraktIDs; let watched_at: String? }
+        struct Item: Encodable {
+            let ids: TraktIDs
+            let watched_at: String?
+        }
         let value = Item(ids: title.ids, watched_at: change.watched ? TraktDates.string(change.date) : nil)
         let body = try JSONEncoder().encode([title.collection: [value]])
         let data = try await request(
@@ -251,7 +252,10 @@ public actor TraktClient {
     private func alreadyApplied(_ change: TraktHistoryChange, title: ResolvedTitle) async throws -> Bool {
         guard let id = title.ids.trakt else { return false }
         if title.kind == "show", change.action == .watched {
-            struct Progress: Decodable { let aired: Int; let completed: Int }
+            struct Progress: Decodable {
+                let aired: Int
+                let completed: Int
+            }
             let value = try decode(
                 Progress.self, await request("shows/\(id)/progress/watched?specials=false"))
             return value.aired > 0 && value.completed >= value.aired
@@ -265,6 +269,7 @@ public actor TraktClient {
             ]
             path += "&" + (components.percentEncodedQuery ?? "")
         }
+
         struct History: Decodable { let id: Int64 }
         return !(try decode([History].self, await request(path))).isEmpty
     }
@@ -284,7 +289,10 @@ public actor TraktClient {
         }
         let key = "\(kind):\(lookup.type):\(lookup.value):\(episode?.season ?? -1):\(episode?.number ?? -1)"
         if let value = resolved[key] { return value }
-        struct Match: Decodable { let movie: TraktTitle?; let show: TraktTitle? }
+        struct Match: Decodable {
+            let movie: TraktTitle?
+            let show: TraktTitle?
+        }
         let matches = try decode(
             [Match].self, await request("search/\(lookup.type)/\(lookup.value)?type=\(kind)"))
         let titles = matches.compactMap { kind == "movie" ? $0.movie : $0.show }.filter {

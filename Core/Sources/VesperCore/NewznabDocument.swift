@@ -1,4 +1,5 @@
 import Foundation
+
 #if canImport(FoundationXML)
 import FoundationXML
 #endif
@@ -20,8 +21,10 @@ final class NewznabDocument: NSObject, XMLParserDelegate {
         guard !data.isEmpty, let xml = String(data: data, encoding: .utf8), !xml.contains("\0"),
             !xml.contains("<!ENTITY")
         else { throw NZBFinderError.invalidResponse }
-        let document = NewznabDocument(); document.nzbProbe = probeNZB
-        let parser = XMLParser(data: data); parser.shouldResolveExternalEntities = false;
+        let document = NewznabDocument()
+        document.nzbProbe = probeNZB
+        let parser = XMLParser(data: data)
+        parser.shouldResolveExternalEntities = false
         parser.delegate = document
         let complete = parser.parse()
         if probeNZB, document.root == "nzb", !document.invalid { return document }
@@ -40,18 +43,29 @@ final class NewznabDocument: NSObject, XMLParserDelegate {
         guard document.root == "caps" || document.root == "rss" else { throw NZBFinderError.invalidResponse }
         return document
     }
+
     func parser(
         _ parser: XMLParser, didStartElement name: String, namespaceURI: String?, qualifiedName: String?,
         attributes: [String: String]
     ) {
         let name = name.components(separatedBy: ":").last!.lowercased()
-        guard stack.count < 32 else { fail(parser); return }
-        if stack.isEmpty {
-            guard root.isEmpty, ["caps", "rss", "error", "nzb"].contains(name) else { fail(parser); return }
-            root = name
-            if name == "nzb" { if nzbProbe { parser.abortParsing() } else { fail(parser) }; return }
+        guard stack.count < 32 else {
+            fail(parser)
+            return
         }
-        stack.append(name); text = ""
+        if stack.isEmpty {
+            guard root.isEmpty, ["caps", "rss", "error", "nzb"].contains(name) else {
+                fail(parser)
+                return
+            }
+            root = name
+            if name == "nzb" {
+                if nzbProbe { parser.abortParsing() } else { fail(parser) }
+                return
+            }
+        }
+        stack.append(name)
+        text = ""
         if name == "error" { code = Int(attributes["code"] ?? "") ?? -1 }
         if root == "caps" {
             if name == "limits", let maximum = Int(attributes["max"] ?? ""), maximum > 0 {
@@ -63,9 +77,9 @@ final class NewznabDocument: NSObject, XMLParserDelegate {
                         separator: ","
                     ).map { $0.trimmingCharacters(in: .whitespaces) })
                 switch name {
-                case "search": capabilities.search = params;
-                case "movie-search": capabilities.movie = params;
-                case "tv-search": capabilities.tv = params;
+                case "search": capabilities.search = params
+                case "movie-search": capabilities.movie = params
+                case "tv-search": capabilities.tv = params
                 default: break
                 }
             }
@@ -73,53 +87,87 @@ final class NewznabDocument: NSObject, XMLParserDelegate {
         if root == "rss" {
             if name == "response" {
                 if let value = attributes["offset"] {
-                    guard let number = Int(value), number >= 0 else { fail(parser); return }; offset = number
+                    guard let number = Int(value), number >= 0 else {
+                        fail(parser)
+                        return
+                    }
+                    offset = number
                 }
                 if let value = attributes["total"] {
-                    guard let number = Int(value), number >= 0 else { fail(parser); return }; total = number
+                    guard let number = Int(value), number >= 0 else {
+                        fail(parser)
+                        return
+                    }
+                    total = number
                 }
             }
             if name == "item" {
-                guard item == nil, items.count < 500 else { fail(parser); return }; item = NewznabItem()
+                guard item == nil, items.count < 500 else {
+                    fail(parser)
+                    return
+                }
+                item = NewznabItem()
             }
             if name == "enclosure", item != nil {
-                item?.enclosure = attributes["url"] ?? ""; item?.length = Int64(attributes["length"] ?? "")
+                item?.enclosure = attributes["url"] ?? ""
+                item?.length = Int64(attributes["length"] ?? "")
             }
             if name == "attr", item != nil, let key = attributes["name"], let value = attributes["value"] {
                 item?.attributes[key.lowercased()] = value
             }
         }
     }
+
     func parser(_ parser: XMLParser, foundCharacters string: String) {
         guard item != nil, ["title", "guid", "pubdate", "link"].contains(stack.last ?? "") else { return }
-        guard text.utf8.count + string.utf8.count <= 8192 else { fail(parser); return }; text += string
+        guard text.utf8.count + string.utf8.count <= 8192 else {
+            fail(parser)
+            return
+        }
+        text += string
     }
+
     func parser(_ parser: XMLParser, foundCDATA data: Data) {
-        guard let value = String(data: data, encoding: .utf8) else { fail(parser); return }
+        guard let value = String(data: data, encoding: .utf8) else {
+            fail(parser)
+            return
+        }
         self.parser(parser, foundCharacters: value)
     }
+
     func parser(
         _ parser: XMLParser, didEndElement name: String, namespaceURI: String?, qualifiedName: String?
     ) {
         let name = name.components(separatedBy: ":").last!.lowercased()
-        guard stack.last == name else { fail(parser); return }; stack.removeLast()
+        guard stack.last == name else {
+            fail(parser)
+            return
+        }
+        stack.removeLast()
         let value = text.trimmingCharacters(in: .whitespacesAndNewlines)
         switch name {
-        case "title": item?.title = value;
-        case "guid": item?.guid = value;
-        case "link": item?.link = value;
-        case "pubdate": item?.date = value;
-        case "item": if let item { items.append(item) }; item = nil;
+        case "title": item?.title = value
+        case "guid": item?.guid = value
+        case "link": item?.link = value
+        case "pubdate": item?.date = value
+        case "item":
+            if let item { items.append(item) }
+            item = nil
         default: break
         }
         text = ""
     }
+
     func parser(_ parser: XMLParser, foundInternalEntityDeclarationWithName: String, value: String?) {
         fail(parser)
     }
+
     func parser(
         _ parser: XMLParser, foundExternalEntityDeclarationWithName: String, publicID: String?,
         systemID: String?
     ) { fail(parser) }
-    private func fail(_ parser: XMLParser) { invalid = true; parser.abortParsing() }
+    private func fail(_ parser: XMLParser) {
+        invalid = true
+        parser.abortParsing()
+    }
 }

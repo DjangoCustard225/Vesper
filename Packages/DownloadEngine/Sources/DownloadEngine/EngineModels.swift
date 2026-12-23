@@ -53,13 +53,11 @@ public struct SegmentSpec: Sendable, Identifiable, Equatable {
 public struct FileSpec: Sendable, Identifiable, Equatable {
     public var id: String
     public var filename: String
-    public var groups: [String]
     public var segments: [SegmentSpec]
 
-    public init(id: String, filename: String, groups: [String], segments: [SegmentSpec]) {
+    public init(id: String, filename: String, segments: [SegmentSpec]) {
         self.id = id
         self.filename = filename
-        self.groups = groups
         self.segments = segments
     }
 
@@ -79,7 +77,6 @@ public struct JobSpec: Sendable, Identifiable {
         self.workingDirectory = workingDirectory
     }
 
-    public var totalBytes: Int { files.reduce(0) { $0 + $1.totalBytes } }
 }
 
 /// Events streamed from the engine while a job runs.
@@ -92,8 +89,6 @@ public enum EngineEvent: Sendable {
     case fileCompleted(fileID: String, url: URL, missingSegments: Int)
     /// Aggregate progress tick (throttled by the engine).
     case progress(downloadedBytes: Int, bytesPerSecond: Int, activeConnections: Int)
-    /// The job is parked waiting for connectivity (mobile resilience).
-    case waitingForNetwork(Bool)
     /// Terminal: the job finished (all files resolved), was cancelled, or failed to start.
     case finished(EngineResult)
 }

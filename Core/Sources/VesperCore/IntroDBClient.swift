@@ -1,4 +1,5 @@
 import Foundation
+
 #if canImport(FoundationNetworking)
 import FoundationNetworking
 #endif
@@ -24,6 +25,7 @@ public actor IntroDBClient {
         let outro: Segment?
         let postCredits: Segment?
     }
+
     enum Failure: Error { case invalidResponse, http(Int) }
     private let session: URLSession
     private let ownsSession: Bool
@@ -36,21 +38,10 @@ public actor IntroDBClient {
 
     public init(session: URLSession? = nil, cache: ResponseCache? = nil) {
         ownsSession = session == nil
-        if let session {
-            self.session = session
-        } else {
-            let configuration = URLSessionConfiguration.ephemeral
-            configuration.urlCache = nil
-            configuration.httpCookieStorage = nil
-            configuration.httpShouldSetCookies = false
-            configuration.timeoutIntervalForRequest = 4
-            configuration.timeoutIntervalForResource = 4
-            self.session = URLSession(
-                configuration: configuration, delegate: TMDBRedirectGuard(), delegateQueue: nil)
-        }
+        self.session = session ?? .service(requestTimeout: 6, resourceTimeout: 20)
         disk = cache
         transport = HTTPTransport(
-            session: self.session, policy: RetryPolicy(attempts: 1, budget: 4), requestTimeout: 4)
+            session: self.session, policy: RetryPolicy(attempts: 3, budget: 15), requestTimeout: 6)
     }
 
     deinit { if ownsSession { session.invalidateAndCancel() } }
@@ -62,8 +53,9 @@ public actor IntroDBClient {
         if negatives.value(for: episode.key, now: now) != nil { return PlaybackSegments() }
         let token = generation, requests = requests
         let diskToken = await disk?.token()
-        if let cached = await disk?.value(CachedIntro.self, key: episode.key, ttl: 24 * 3600, now: now),
-            cached.isFresh, !cached.value.segments.isEmpty || now.timeIntervalSince(cached.savedAt) < 3600
+        let cached = await disk?.value(CachedIntro.self, key: episode.key, ttl: 24 * 3600, now: now)
+        if let cached, cached.isFresh,
+            !cached.value.segments.isEmpty || now.timeIntervalSince(cached.savedAt) < 3600
         {
             try Task.checkCancellation()
             guard token == generation else { throw CancellationError() }
@@ -72,7 +64,16 @@ public actor IntroDBClient {
         }
         try Task.checkCancellation()
         guard token == generation else { throw CancellationError() }
-        let value = try await requests.value(for: episode.key) { try await self.fetch(episode) }
+        let value: CachedIntro
+        do {
+            value = try await requests.value(for: episode.key) { try await self.fetch(episode) }
+        } catch {
+            // Out of reach, such as for a download watched offline: older timings still hold.
+            guard let cached, !cached.value.segments.isEmpty, !Task.isCancelled, token == generation,
+                !(error is CancellationError)
+            else { throw error }
+            return cached.value.segments
+        }
         try Task.checkCancellation()
         guard token == generation else { throw CancellationError() }
         remember(value, key: episode.key, now: now)

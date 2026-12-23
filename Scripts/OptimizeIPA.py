@@ -1,9 +1,10 @@
-"""Strip staged release binaries and compress an unsigned IPA without changing runtime content."""
+"""Strip staged release binaries and compress an unsigned IPA, adding the built-in TMDB key if set."""
 import argparse
 from copy import copy
 import hashlib
 import os
 import plistlib
+import re
 from pathlib import Path
 import shutil
 import struct
@@ -85,7 +86,21 @@ def runtime_identity(data):
     return identity
 
 
-def signing_targets(archive, root):
+def built_in_keys():
+    """The Info.plist entry BuiltInKeys.swift reads, from VESPER_TMDB_KEY. The key is never printed."""
+    key = os.environ.get("VESPER_TMDB_KEY", "").strip()
+    if key and not re.fullmatch(r"[A-Za-z0-9._-]{20,4096}", key):
+        raise ValueError("VESPER_TMDB_KEY is not a valid key")
+    print("TMDB key: " + ("built in" if key else "not set, so setup asks for it"), flush=True)
+    return {"VesperTMDBKey": key} if key else {}
+
+
+def with_keys(info_bytes, keys):
+    format = plistlib.FMT_BINARY if info_bytes.startswith(b"bplist") else plistlib.FMT_XML
+    return plistlib.dumps(plistlib.loads(info_bytes) | keys, fmt=format) if keys else info_bytes
+
+
+def signing_targets(archive, root, keys):
     """Maps the app and extension executables to their identifier, entitlements and Info.plist."""
     targets = {}
     for name in archive.namelist():
@@ -95,7 +110,7 @@ def signing_targets(archive, root):
                         and parts[4] == "Info.plist")
         if not (is_app or is_extension):
             continue
-        info_bytes = archive.read(name)
+        info_bytes = with_keys(archive.read(name), keys if is_app else {})
         info = plistlib.loads(info_bytes)
         executable = info["CFBundleExecutable"]
         source = root / "Vesper/Vesper.entitlements" if is_app else root / executable / f"{executable}.entitlements"
@@ -126,14 +141,16 @@ def optimize(ipa, root):
                 raise ValueError("Duplicate IPA entries")
             if any(name.endswith("embedded.mobileprovision") for name in names):
                 raise ValueError("Optimize the unsigned IPA before signing")
-            targets = signing_targets(source, root)
+            targets = signing_targets(source, root, built_in_keys())
+            # The signatures cover each Info.plist, so package exactly the bytes that are signed.
+            infos = {str(Path(name).parent / "Info.plist"): target[2] for name, target in targets.items()}
             original_unpacked = sum(item.file_size for item in entries)
             with zipfile.ZipFile(output, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=9) as destination:
                 destination.comment = source.comment
                 for entry in entries:
                     if is_bundle_signature(entry.filename):
                         continue
-                    data = source.read(entry)
+                    data = infos.get(entry.filename) or source.read(entry)
                     if data[:4] == b"\xcf\xfa\xed\xfe":
                         before = runtime_identity(data)
                         # LLVM rewrites the string table without fixing Mach-O N_INDR targets.

@@ -2,10 +2,6 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 task_python="${VESPER_PYTHON:-$(command -v python3)}"
-if (( $# > 1 )) || [[ "${1:-vesper}" != "vesper" ]]; then
-    printf '%s\n' 'Usage: Scripts/BuildXcodeIPA.sh [vesper]' >&2
-    exit 2
-fi
 task_scheme=Vesper
 task_build="$PWD/.build/xcode/$task_scheme"
 task_archive="$task_build/$task_scheme.xcarchive"

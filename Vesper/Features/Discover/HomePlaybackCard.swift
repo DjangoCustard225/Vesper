@@ -26,9 +26,7 @@ struct HomePlaybackCard: View {
                     // backdrop without a printed title, already loaded, keeping the old one until then.
                     Artwork(
                         url: presentation?.textlessBackdropURL ?? item.background ?? item.poster,
-                        retainsPreviousImage: true,
-                        // A backdrop that's gone gives way to the poster, cropped to fit.
-                        fallback: item.poster ?? ArtworkFallback.poster(for: item)
+                        retainsPreviousImage: true
                     )
                     .frame(width: geometry.size.width, height: geometry.size.height)
                     .overlay(alignment: .leading) {

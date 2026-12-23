@@ -4,8 +4,11 @@ import UsenetEngine
 struct UsenetBackupProvidersView: View {
     private var service: UsenetService { .shared }
     @State private var selection: Selection?
-    @State private var error: String?
-    private struct Selection: Identifiable { let id = UUID(); let index: Int? }
+    private struct Selection: Identifiable {
+        let id = UUID()
+        let index: Int?
+    }
+
     var body: some View {
         List {
             Section {
@@ -18,35 +21,42 @@ struct UsenetBackupProvidersView: View {
                             value: provider.connections == 1
                                 ? "1 connection" : "\(provider.connections) connections")
                     }
-                }
-                .onDelete { indices in
-                    var values = service.backupProviders
-                    values.remove(atOffsets: indices)
-                    do { try service.saveBackupProviders(values) } catch {
-                        self.error = error.localizedDescription
+                    // Its own button, as the app's white tint would hide the icon of the standard one.
+                    .swipeActions {
+                        Button("Remove", systemImage: "trash", role: .destructive) { remove([index]) }
+                            .tint(.red)
                     }
                 }
+                .onDelete(perform: remove)
                 .onMove { indices, offset in
                     var values = service.backupProviders
                     values.move(fromOffsets: indices, toOffset: offset)
                     do { try service.saveBackupProviders(values) } catch {
-                        self.error = error.localizedDescription
+                        NoticePill.error(error.localizedDescription)
                     }
                 }
                 Button("Add Provider", systemImage: "plus") { selection = Selection(index: nil) }
             } footer: {
                 Text(
-                    "Downloads try these providers in order when an article is missing from the primary provider."
+                    "Tried in this order when your main provider is missing something."
                 )
             }
-            if let error { Text(error).foregroundStyle(.red) }
         }
-        .appScrollEdges().navigationTitle("Fallback Providers").navigationBarTitleDisplayMode(.inline)
-        .toolbar { EditButton() }
+        .appScrollEdges().navigationTitle("Backup Providers").navigationBarTitleDisplayMode(.inline)
+        .toolbar { if !service.backupProviders.isEmpty { EditButton() } }
         .sheet(item: $selection) { selection in
             NavigationStack {
                 UsenetBackupProviderEditor(index: selection.index)
             }.presentationDetents([.large])
+        }
+    }
+
+    private func remove(_ indices: IndexSet) {
+        var values = service.backupProviders
+        guard indices.allSatisfy(values.indices.contains) else { return }
+        values.remove(atOffsets: indices)
+        do { try service.saveBackupProviders(values) } catch {
+            NoticePill.error(error.localizedDescription)
         }
     }
 }
@@ -54,41 +64,26 @@ struct UsenetBackupProvidersView: View {
 private struct UsenetBackupProviderEditor: View {
     @Environment(\.dismiss) private var dismiss
     let index: Int?
-    @State private var host = ""
-    @State private var port = "563"
-    @State private var username = ""
-    @State private var password = ""
-    @State private var connections = Double(UsenetProvider.defaultConnections)
-    @State private var error: String?
-    private static let connectionRange =
-        Double(UsenetProvider.connectionRange.lowerBound)...Double(UsenetProvider.connectionRange.upperBound)
+    @State private var draft: UsenetProviderDraft
+
+    init(index: Int?) {
+        self.index = index
+        let saved = UsenetService.shared.backupProviders
+        _draft = State(
+            initialValue: UsenetProviderDraft(index.flatMap { saved.indices.contains($0) ? saved[$0] : nil }))
+    }
 
     var body: some View {
         Form {
-            Section("Provider") {
-                TextField("Host", text: $host).keyboardType(.URL)
-                TextField("Port", text: $port).keyboardType(.numberPad)
-                TextField("Username", text: $username)
-                SecureField("Password", text: $password)
-            }
-            Section {
-                LabeledContent("Connections", value: String(Int(connections)))
-                Slider(value: $connections, in: Self.connectionRange, step: 1)
-                    .accessibilityLabel("Connections").accessibilityValue(String(Int(connections)))
-            }
-            if let error { Text(error).foregroundStyle(.red) }
+            UsenetProviderFields(draft: $draft)
         }
-        .textInputAutocapitalization(.never).autocorrectionDisabled()
-        .navigationTitle("Provider").navigationBarTitleDisplayMode(.inline)
+        .navigationTitle("Backup Provider").navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .cancellationAction) { Button(role: .close) { dismiss() } }
             ToolbarItem(placement: .confirmationAction) {
                 Button("Save") {
+                    guard let provider = draft.provider else { return }
                     do {
-                        let provider = try UsenetProvider(
-                            host: host.trimmingCharacters(in: .whitespacesAndNewlines), port: Int(port) ?? 0,
-                            username: username, password: password, connections: Int(connections)
-                        ).validated()
                         var providers = UsenetService.shared.backupProviders
                         if let index, providers.indices.contains(index) {
                             providers[index] = provider
@@ -97,15 +92,9 @@ private struct UsenetBackupProviderEditor: View {
                         }
                         try UsenetService.shared.saveBackupProviders(providers)
                         dismiss()
-                    } catch { self.error = error.localizedDescription }
+                    } catch { NoticePill.error(error.localizedDescription) }
                 }
-            }
-        }
-        .onAppear {
-            if let index, UsenetService.shared.backupProviders.indices.contains(index) {
-                let provider = UsenetService.shared.backupProviders[index]
-                host = provider.host; port = String(provider.port); username = provider.username
-                password = provider.password; connections = Double(provider.connections)
+                .disabled(draft.provider == nil)
             }
         }
     }

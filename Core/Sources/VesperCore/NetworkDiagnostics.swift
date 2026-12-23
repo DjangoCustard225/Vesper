@@ -6,7 +6,7 @@ public enum NetworkOperation: String, Codable, Sendable {
     case introSegments
     case subdl, simkl
     case ratings
-    case usenetStream
+    case usenetStream, playbackStart
     case traktScrobbleStart, traktScrobblePause, traktScrobbleStop
 
     public init(from decoder: Decoder) throws {
@@ -22,6 +22,7 @@ public enum NetworkOperation: String, Codable, Sendable {
         }
     }
 }
+
 public enum DiagnosticOutcome: String, Codable, Sendable { case success, http, timeout, offline, network }
 public enum ArtworkStage: String, Codable, Sendable {
     case downloadQueue, preparationQueue, preparation
@@ -45,6 +46,26 @@ public struct DiagnosticEvent: Codable, Sendable {
     public var artworkStage: ArtworkStage? = nil
     public var isPrefetch: Bool? = nil
     public var usenet: UsenetStreamDiagnostics? = nil
+    public var start: PlaybackStartDiagnostics? = nil
+}
+
+/// How long the player took to reach each step of opening a video, in milliseconds from the start.
+public struct PlaybackStartDiagnostics: Codable, Sendable, Equatable {
+    /// The server answered.
+    public var connected: Int?
+    /// The tracks and length are known.
+    public var probed: Int?
+    /// The player has its first part of the video.
+    public var prepared: Int?
+    /// The first picture is on screen.
+    public var firstFrame: Int?
+
+    public init(connected: Int? = nil, probed: Int? = nil, prepared: Int? = nil, firstFrame: Int? = nil) {
+        self.connected = connected
+        self.probed = probed
+        self.prepared = prepared
+        self.firstFrame = firstFrame
+    }
 }
 
 /// One Usenet playback session's performance. Counts and timings only, never titles or hosts.
@@ -87,7 +108,7 @@ public struct UsenetStreamDiagnostics: Codable, Sendable, Equatable {
 public actor DiagnosticRecorder {
     public static let shared = DiagnosticRecorder(
         directory: FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first?
-            .appendingPathComponent("VesperDiagnostics"))
+            .appending(path: "VesperDiagnostics"))
     private let directory: URL?
     private var events: [DiagnosticEvent] = []
     private let flushInterval: Duration
@@ -101,7 +122,7 @@ public actor DiagnosticRecorder {
         self.batchSize = max(1, batchSize)
         if let directory,
             let data = try? PersistenceIO.read(
-                directory.appendingPathComponent("requests.json"), maximumBytes: 128 * 1024),
+                directory.appending(path: "requests.json"), maximumBytes: 128 * 1024),
             let saved = try? JSONDecoder().decode([DiagnosticEvent].self, from: data)
         {
             events = Array(saved.suffix(200))
@@ -135,6 +156,14 @@ public actor DiagnosticRecorder {
                 artworkStage: stage, isPrefetch: priority == .prefetch))
     }
 
+    public func recordStart(_ steps: PlaybackStartDiagnostics) {
+        var event = DiagnosticEvent(
+            date: Date(), operation: .playbackStart, attempt: 0, milliseconds: steps.firstFrame ?? 0,
+            status: nil, outcome: .success)
+        event.start = steps
+        record(event)
+    }
+
     public func recordUsenet(_ summary: UsenetStreamDiagnostics, milliseconds: Int) {
         var event = DiagnosticEvent(
             date: Date(), operation: .usenetStream, attempt: 0, milliseconds: max(0, milliseconds),
@@ -150,9 +179,11 @@ public actor DiagnosticRecorder {
         guard let directory, let data = try? JSONEncoder().encode(events) else { return }
         do {
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-            try PersistenceIO.write(data, directory.appendingPathComponent("requests.json"))
+            try PersistenceIO.write(data, directory.appending(path: "requests.json"))
             unsaved = 0
-        } catch { /* Diagnostics must not interrupt browsing; retry on the next batch or flush. */  }
+        } catch {
+            // Diagnostics must not interrupt browsing; retry on the next batch or flush.
+        }
     }
 
     public func export() throws -> Data {

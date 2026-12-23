@@ -5,9 +5,9 @@
 	<key>CFBundleDisplayName</key>
 	<string>Vesper</string>
 	<key>CFBundleShortVersionString</key>
-	<string>0.6</string>
+	<string>0.7</string>
 	<key>CFBundleVersion</key>
-	<string>60</string>
+	<string>83</string>
 	<key>CADisableMinimumFrameDurationOnPhone</key>
 	<true/>
 	<key>UIBackgroundModes</key>

@@ -1,4 +1,5 @@
 import Foundation
+
 #if canImport(FoundationNetworking)
 import FoundationNetworking
 #endif
@@ -22,7 +23,7 @@ public actor ArtworkDataClient {
         } else {
             let configuration = URLSessionConfiguration.default
             configuration.urlCache = URLCache(
-                memoryCapacity: 16 * 1024 * 1024, diskCapacity: 128 * 1024 * 1024, diskPath: "VesperArtwork")
+                memoryCapacity: 16 * 1024 * 1024, diskCapacity: 256 * 1024 * 1024, diskPath: "VesperArtwork")
             configuration.httpCookieStorage = nil
             configuration.httpMaximumConnectionsPerHost = 6
             // How long a download may go without receiving anything. Pictures are small, so a
@@ -37,23 +38,39 @@ public actor ArtworkDataClient {
 
     deinit { if ownsSession { session.invalidateAndCancel() } }
 
-    static let stallTimeout: TimeInterval = 8
+    /// How long each try waits for a server that has gone quiet. The first gives up soonest, as a
+    /// connection that died looks the same as a slow one, and a new one usually answers at once.
+    static let stallTimeouts: [TimeInterval] = [5, 8, 12]
+    static let stallTimeout: TimeInterval = 12
 
     private func limiter(for url: URL) -> PriorityRequestLimiter {
         let host = url.host?.lowercased() ?? ""
         if let limiter = limiters[host] { return limiter }
-        let limiter = PriorityRequestLimiter(limit: 6, prefetchLimit: 2)
+        // TMDB answers any number over one connection. An add-on's server may be somebody's own.
+        let limiter =
+            host == "image.tmdb.org"
+            ? PriorityRequestLimiter(limit: 10, prefetchLimit: 4)
+            : PriorityRequestLimiter(limit: 6, prefetchLimit: 2)
         limiters[host] = limiter
         return limiter
     }
 
-    /// Sends the next downloads over new connections. After the network changes or the app has
-    /// been away, an open connection can be dead without saying so, and every picture sent over it
-    /// would wait out the stall timeout before trying again.
-    public func renewConnections() async {
-        #if !canImport(FoundationNetworking)
-        await session.flush()
-        #endif
+    /// Sends the next downloads over new connections.
+    public func renewConnections() async { await session.renewConnections() }
+
+    /// Opens a connection to TMDB's picture server before the first picture is wanted. Connecting takes
+    /// several round trips, which can be done while the lists of titles are still loading.
+    public func connectToTMDB() async {
+        guard let url = URL(string: "https://image.tmdb.org/") else { return }
+        var request = URLRequest(
+            url: url, cachePolicy: .reloadIgnoringLocalAndRemoteCacheData, timeoutInterval: 5)
+        request.httpMethod = "HEAD"
+        _ = try? await session.data(for: request)
+    }
+
+    /// Deletes the pictures kept on disk. What is on screen, and downloads under way, carry on.
+    public func clearSavedPictures() {
+        session.configuration.urlCache?.removeAllCachedResponses()
     }
 
     public func clearMemory() { memory.removeAllObjects() }
@@ -88,14 +105,11 @@ public actor ArtworkDataClient {
             let queued = ArtworkTimer()
             let (data, queueTime) = try await limiter.run(key: url.absoluteString, demand: demand) {
                 let queueTime = queued.milliseconds
-                let (data, response) = try await HTTPTransport(
-                    session: session, requestTimeout: Self.stallTimeout
-                )
-                .data(for: URLRequest(url: url), operation: .artwork)
+                let (data, response) = try await self.download(url, session: session)
                 try Task.checkCancellation()
                 guard (200..<300).contains(response.statusCode), !data.isEmpty else {
-                    // A missing picture is told apart from a struggling server, so the view moves
-                    // on to a stand-in instead of trying the same address again.
+                    // A missing picture is told apart from a struggling server, so the view doesn't
+                    // keep trying an address that has nothing to give.
                     throw URLError(
                         ArtworkFailure.missingStatuses.contains(response.statusCode)
                             ? .fileDoesNotExist : .badServerResponse)
@@ -108,6 +122,42 @@ public actor ArtworkDataClient {
             try await self.finished(url, data: data, token: token)
             return data
         }
+    }
+
+    private nonisolated func download(_ url: URL, session: URLSession) async throws -> (Data, HTTPURLResponse)
+    {
+        var request = URLRequest(url: url)
+        // A TMDB address always means the same picture, so a saved copy never needs checking.
+        if url.host == "image.tmdb.org" { request.cachePolicy = .returnCacheDataElseLoad }
+        for (attempt, timeout) in Self.stallTimeouts.enumerated() {
+            do {
+                // Server errors are retried in there; failures to connect are retried here.
+                let result = try await HTTPTransport(
+                    session: session, policy: RetryPolicy(attempts: 3, connectionAttempts: 1),
+                    requestTimeout: timeout
+                ).data(for: request, operation: .artwork)
+                return result
+            } catch {
+                guard ArtworkFailure.isConnectionFailure(error) else {
+                    if let saved = Self.saved(request, in: session) { return saved }
+                    throw error
+                }
+                // A copy saved earlier beats another wait, however old it is.
+                if let saved = Self.saved(request, in: session) { return saved }
+                guard attempt + 1 < Self.stallTimeouts.count else { throw error }
+                await session.renewConnections()
+                try Task.checkCancellation()
+            }
+        }
+        throw URLError(.timedOut)
+    }
+
+    private static func saved(_ request: URLRequest, in session: URLSession) -> (Data, HTTPURLResponse)? {
+        guard let cached = session.configuration.urlCache?.cachedResponse(for: request),
+            let response = cached.response as? HTTPURLResponse, (200..<300).contains(response.statusCode),
+            !cached.data.isEmpty
+        else { return nil }
+        return (cached.data, response)
     }
 
     private func finished(_ url: URL, data: Data, token: UUID) throws {

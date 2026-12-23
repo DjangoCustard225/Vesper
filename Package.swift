@@ -1,13 +1,16 @@
 // swift-tools-version: 6.4
 import PackageDescription
 
-// Local sideload builds compile the app module file by file, so a release build recompiles only
-// what changed instead of re-optimising all of it together. Other builds keep whole-module
-// optimisation.
+// VESPER_INCREMENTAL_RELEASE=1 compiles the app module file by file, so a release build recompiles
+// only what changed instead of re-optimising all of it together. It can fail in a fresh checkout.
 let incrementalRelease = Context.environment["VESPER_INCREMENTAL_RELEASE"] == "1"
 let incrementalFlags = ["-no-whole-module-optimization", "-incremental"]
+// Data races are checked as strictly as in the Swift 6 mode, but at compile time only. That mode also
+// stops the app whenever a system framework calls a main actor closure from another thread, which the
+// compiler can't warn about: MediaPlayer did so for the lock screen artwork as every video started.
+let strictConcurrency = SwiftSetting.enableUpcomingFeature("StrictConcurrency")
 let appSettings: [SwiftSetting] =
-    [.enableUpcomingFeature("StrictConcurrency")]
+    [strictConcurrency]
     + (incrementalRelease ? [.unsafeFlags(incrementalFlags, .when(configuration: .release))] : [])
 // The same builds drop debug information and local symbols as they link, since the IPA's
 // stripping step can't safely rewrite binaries from this linker.
@@ -49,7 +52,7 @@ let package = Package(
         .target(
             name: "VesperWidgets", path: "VesperWidgets",
             exclude: ["Info.plist", "VesperWidgets.entitlements"],
-            swiftSettings: [.enableUpcomingFeature("StrictConcurrency")],
+            swiftSettings: [strictConcurrency],
             // Extensions start in Foundation's _NSExtensionMain, which then runs the @main code in
             // `_main`. Nothing else references it, so without this the linker drops the widgets.
             linkerSettings: [.unsafeFlags(["-Xlinker", "-u", "-Xlinker", "_main"])] + strippedRelease),

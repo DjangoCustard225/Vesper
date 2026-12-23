@@ -17,13 +17,36 @@ final class ArtworkPrefetchState {
     }
 
     func urls(_ items: [MediaItem]) -> [URL] {
-        ArtworkPrefetchWindow.urls(items: items, visibleKeys: visibleIDs, forward: forward)
+        guard NetworkRecovery.shared.prefetchReach > 0 else { return [] }
+        return ArtworkPrefetchWindow.urls(items: items, visibleKeys: visibleIDs, forward: forward)
     }
 
     func urls(rows: [ArtworkPrefetchWindow.Row], width: CGFloat, posterWidth: CGFloat) -> [URL] {
+        guard NetworkRecovery.shared.prefetchReach > 0 else { return [] }
         let count = max(1, Int(ceil(max(0, width - 40) / (posterWidth + Design.posterSpacing))))
         return ArtworkPrefetchWindow.urls(
             rows: rows, visibleRows: visibleIDs, forward: forward, posterCount: count)
+    }
+
+    /// The screens after the next one, nearest first, as far as the connection makes worthwhile.
+    func later(_ items: [MediaItem]) -> [URL] {
+        distances.flatMap {
+            ArtworkPrefetchWindow.urls(
+                items: items, visibleKeys: visibleIDs, forward: forward, distance: $0)
+        }
+    }
+
+    func later(rows: [ArtworkPrefetchWindow.Row], width: CGFloat, posterWidth: CGFloat) -> [URL] {
+        let count = max(1, Int(ceil(max(0, width - 40) / (posterWidth + Design.posterSpacing))))
+        return distances.flatMap {
+            ArtworkPrefetchWindow.urls(
+                rows: rows, visibleRows: visibleIDs, forward: forward, posterCount: count, distance: $0)
+        }
+    }
+
+    private var distances: [Int] {
+        let reach = NetworkRecovery.shared.prefetchReach
+        return reach > 1 ? Array(2...reach) : []
     }
 
     /// The titles on screen now, in the order they're shown.
@@ -53,17 +76,15 @@ struct PosterShelf: View {
     @State private var visibleItem: String?
     @Environment(\.displayScale) private var displayScale
     @Environment(\.posterWidth) private var posterWidth
-    @Namespace private var zoom
 
     var body: some View {
         ScrollView(.horizontal) {
             LazyHStack(alignment: .top, spacing: Design.posterSpacing) {
                 ForEach(items, id: \.key) { item in
                     NavigationLink {
-                        DetailView(item: item).zoomTransition(from: item.key, in: zoom)
+                        DetailView(item: item)
                     } label: {
                         PosterCard(item: item, width: posterWidth)
-                            .zoomSource(item.key, in: zoom)
                     }.buttonStyle(.plain).hoverEffect(.lift)
                         .modifier(MediaContextMenu(item: item))
                         .shelfScrollMotion()
@@ -95,9 +116,12 @@ private struct PosterShelfPrefetch: ViewModifier {
 
     func body(content: Content) -> some View {
         let size = ArtworkDecodeSize(width: width, height: width * 1.5, scale: scale)
-        let _ = ShelfPosterDecode.last = size
-        return content.prefetchArtwork(prefetch.isVisible ? prefetch.urls(items) : [], size: size)
-            .preparesTitlePages(prefetch.isVisible ? prefetch.visibleItems(items) : [])
+        ShelfPosterDecode.last = size
+        return content.prefetchArtwork(
+            prefetch.isVisible ? prefetch.urls(items) : [], size: size,
+            later: prefetch.isVisible ? prefetch.later(items) : []
+        )
+        .preparesTitlePages(prefetch.isVisible ? prefetch.visibleItems(items) : [])
     }
 }
 

@@ -9,6 +9,7 @@ public struct OfflineLaunch: Sendable {
         guard mode == .waiting else { return }
         mode = available ? .online : .offline
     }
+
     public mutating func goOnline(available: Bool) {
         if available, mode == .offline { mode = .online }
     }

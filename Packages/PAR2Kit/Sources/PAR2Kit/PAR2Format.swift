@@ -7,29 +7,31 @@
 //  packets into a single coherent recovery set.
 //
 
-import Foundation
 import CryptoKit
+import Foundation
 
 // MARK: - Little-endian byte helpers
 
-private extension Array where Element == UInt8 {
-    func u32LE(_ offset: Int) -> UInt32 {
+extension Array where Element == UInt8 {
+    fileprivate func u32LE(_ offset: Int) -> UInt32 {
         UInt32(self[offset]) | UInt32(self[offset + 1]) << 8 | UInt32(self[offset + 2]) << 16 | UInt32(
             self[offset + 3]) << 24
     }
-    func u64LE(_ offset: Int) -> UInt64 {
+
+    fileprivate func u64LE(_ offset: Int) -> UInt64 {
         var v: UInt64 = 0
         for i in 0..<8 { v |= UInt64(self[offset + i]) << (8 * i) }
         return v
     }
 }
 
-private extension UnsafeRawBufferPointer {
-    func u32LE(_ offset: Int) -> UInt32 {
+extension UnsafeRawBufferPointer {
+    fileprivate func u32LE(_ offset: Int) -> UInt32 {
         UInt32(self[offset]) | UInt32(self[offset + 1]) << 8 | UInt32(self[offset + 2]) << 16 | UInt32(
             self[offset + 3]) << 24
     }
-    func u64LE(_ offset: Int) -> UInt64 {
+
+    fileprivate func u64LE(_ offset: Int) -> UInt64 {
         var v: UInt64 = 0
         for i in 0..<8 { v |= UInt64(self[offset + i]) << (8 * i) }
         return v
@@ -75,11 +77,17 @@ enum PAR2Parser {
 
             while i + 64 <= n {
                 // Find the next magic.
-                guard matches(bytes, at: i, magic) else { i += 1; continue }
+                guard matches(bytes, at: i, magic) else {
+                    i += 1
+                    continue
+                }
 
                 let len64 = bytes.u64LE(i + 8)
                 // Compare in UInt64 so nothing traps/overflows; only convert once it's known in-range.
-                guard len64 >= 64, len64 % 4 == 0, len64 <= UInt64(n - i) else { i += 1; continue }
+                guard len64 >= 64, len64 % 4 == 0, len64 <= UInt64(n - i) else {
+                    i += 1
+                    continue
+                }
                 let length = Int(len64)
                 let type = classify(Array(bytes[(i + 48)..<(i + 64)]))
 
@@ -105,7 +113,10 @@ enum PAR2Parser {
 
                 let hash = Array(bytes[(i + 16)..<(i + 32)])
                 let signed = Data(bytes[(i + 32)..<(i + length)])  // recoverySetID + type + body
-                guard Array(Insecure.MD5.hash(data: signed)) == hash else { i += 1; continue }
+                guard Array(Insecure.MD5.hash(data: signed)) == hash else {
+                    i += 1
+                    continue
+                }
 
                 packets.append(
                     PAR2Packet(

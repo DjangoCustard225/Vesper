@@ -2,57 +2,6 @@ import SwiftUI
 import UIKit
 import VesperCore
 
-/// Vesper is portrait-only, except while sources, the player or a Usenet preparation screen is
-/// showing. Each of those holds landscape open for as long as it's on screen.
-@MainActor enum OrientationLock {
-    private static var holds = 0
-
-    static var allowsLandscape: Bool { holds > 0 }
-    static var mask: UIInterfaceOrientationMask { allowsLandscape ? .allButUpsideDown : .portrait }
-
-    static func hold() {
-        holds += 1
-        if holds == 1 { refresh() }
-    }
-
-    static func release() {
-        guard holds > 0 else { return }
-        holds -= 1
-        if holds == 0 { refresh() }
-    }
-
-    private static func refresh() {
-        for case let scene as UIWindowScene in UIApplication.shared.connectedScenes {
-            scene.windows.forEach { $0.rootViewController?.setNeedsUpdateOfSupportedInterfaceOrientations() }
-            // Leaving the last landscape screen turns the app back upright.
-            if !allowsLandscape { scene.requestGeometryUpdate(.iOS(interfaceOrientations: .portrait)) }
-        }
-    }
-}
-
-extension View {
-    /// Lets the device rotate to landscape while this view is on screen.
-    func allowsLandscape() -> some View { modifier(LandscapeHold()) }
-}
-
-private struct LandscapeHold: ViewModifier {
-    @State private var holding = false
-
-    func body(content: Content) -> some View {
-        content
-            .onAppear {
-                guard !holding else { return }
-                holding = true
-                OrientationLock.hold()
-            }
-            .onDisappear {
-                guard holding else { return }
-                holding = false
-                OrientationLock.release()
-            }
-    }
-}
-
 /// Present the player as the actual full-screen controller so UIKit queries its orientation policy.
 struct BuiltInPlayerPresentation: UIViewControllerRepresentable {
     @Binding var request: PlaybackRequest?
@@ -117,15 +66,9 @@ struct BuiltInPlayerPresentation: UIViewControllerRepresentable {
             guard UIApplication.shared.applicationState == .active,
                 viewIfLoaded?.window?.windowScene?.activationState == .foregroundActive
             else { return }
-            // Present from the active sheet or navigation controller containing the sources.
-            var presenter: UIViewController = self
-            while let parent = presenter.parent { presenter = parent }
-            guard presenter.presentedViewController == nil, !presenter.isBeingDismissed else { return }
-            // An automatic resume can resolve before the sources sheet finishes opening.
-            if presenter.isBeingPresented {
-                presenter.transitionCoordinator?.animate(alongsideTransition: nil) { [weak self] _ in
-                    Task { @MainActor in self?.synchronize() }
-                }
+            // Present from the active sheet or navigation controller containing the sources. An automatic
+            // resume can resolve before the sources sheet finishes opening.
+            guard let presenter = readyPresenter(retry: { [weak self] in self?.synchronize() }) else {
                 return
             }
             playbackScene = view.window?.windowScene
@@ -182,9 +125,7 @@ struct BuiltInPlayerPresentation: UIViewControllerRepresentable {
             default: mask = .allButUpsideDown
             }
             if OrientationLock.allowsLandscape {
-                scene?.windows.forEach {
-                    $0.rootViewController?.setNeedsUpdateOfSupportedInterfaceOrientations()
-                }
+                scene?.refreshSupportedOrientations()
                 scene?.requestGeometryUpdate(.iOS(interfaceOrientations: mask))
             }
             update?.onDismiss()

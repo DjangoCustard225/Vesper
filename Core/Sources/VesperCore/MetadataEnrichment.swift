@@ -96,14 +96,13 @@ public struct MetadataReference: Codable, Hashable, Sendable {
     public var key: String { provider.rawValue + ":" + String(id) }
 }
 
-public struct CastMember: Codable, Hashable, Identifiable, Sendable {
-    public let id: Int
-    public let name: String
-    public let character: String?
-    public let portraitURL: String?
+/// Someone in a title's cast or crew, whichever service listed them.
+public protocol MetadataPerson: Identifiable where ID == Int {
+    var provider: MetadataProvider? { get }
+    var linkedTMDBID: Int? { get }
+}
 
-    public var provider: MetadataProvider? = nil
-    public var linkedTMDBID: Int? = nil
+extension MetadataPerson {
     public var reference: MetadataReference { MetadataReference(provider: provider ?? .tmdb, id: id) }
     public var tmdbID: Int? { provider == .tvdb ? linkedTMDBID : id }
     public var website: URL {
@@ -114,7 +113,17 @@ public struct CastMember: Codable, Hashable, Identifiable, Sendable {
     }
 }
 
-public struct CrewMember: Codable, Hashable, Identifiable, Sendable {
+public struct CastMember: Codable, Hashable, MetadataPerson, Sendable {
+    public let id: Int
+    public let name: String
+    public let character: String?
+    public let portraitURL: String?
+
+    public var provider: MetadataProvider? = nil
+    public var linkedTMDBID: Int? = nil
+}
+
+public struct CrewMember: Codable, Hashable, MetadataPerson, Sendable {
     public let id: Int
     public let name: String
     public let jobs: [String]
@@ -122,14 +131,6 @@ public struct CrewMember: Codable, Hashable, Identifiable, Sendable {
 
     public var provider: MetadataProvider? = nil
     public var linkedTMDBID: Int? = nil
-    public var reference: MetadataReference { MetadataReference(provider: provider ?? .tmdb, id: id) }
-    public var tmdbID: Int? { provider == .tvdb ? linkedTMDBID : id }
-    public var website: URL {
-        URL(
-            string: provider == .tvdb
-                ? "https://thetvdb.com/people/\(id)"
-                : "https://www.themoviedb.org/person/\(id)")!
-    }
 }
 
 public struct MetadataEnrichment: Codable, Hashable, Sendable {
@@ -161,17 +162,9 @@ public struct MetadataEnrichment: Codable, Hashable, Sendable {
     public var textlessBackdropURL: String? = nil
     /// Release, rating, studio and origin facts. Optional for the same reason.
     public var information: TitleInformation? = nil
-    /// The series' TVDB ID as TMDB records it, for services that look series up by it.
-    public var externalTVDBID: Int? = nil
     public var reference: MetadataReference { MetadataReference(provider: provider ?? .tmdb, id: id) }
     public var tmdbID: Int? { provider == .tvdb ? linkedTMDBID : id }
     public var tvdbID: Int? { provider == .tvdb ? id : nil }
-    public var website: URL {
-        URL(
-            string: provider == .tvdb
-                ? "https://thetvdb.com/dereferrer/series/\(id)"
-                : "https://www.themoviedb.org/\(mediaType)/\(id)")!
-    }
 
     public func applying(to item: MediaItem) -> MediaItem {
         var enriched = item
@@ -185,10 +178,7 @@ public struct MetadataEnrichment: Codable, Hashable, Sendable {
         if let releaseYear, item.type == "movie" || item.releaseInfo?.isEmpty != false {
             enriched.releaseInfo = releaseYear
         }
-        if let runtimeMinutes, runtimeMinutes > 0 { enriched.runtime = "\(runtimeMinutes) min" }
         if !genres.isEmpty { enriched.genres = genres }
-        if !cast.isEmpty { enriched.cast = cast.map(\.name) }
-        if !directors.isEmpty { enriched.director = directors }
         // Preserve the add-on's ID, type, episode list, default video ID and IMDb rating.
         return enriched
     }
@@ -213,8 +203,7 @@ extension MetadataEnrichment {
             imdbID: imdbID ?? fallback.imdbID, seasons: seasons.isEmpty ? fallback.seasons : seasons,
             provider: provider, linkedTMDBID: tmdbID ?? fallback.tmdbID,
             textlessBackdropURL: textlessBackdropURL ?? fallback.textlessBackdropURL,
-            information: information ?? fallback.information,
-            externalTVDBID: externalTVDBID ?? fallback.externalTVDBID)
+            information: information ?? fallback.information)
     }
 }
 
@@ -259,7 +248,8 @@ public enum MetadataResolver {
             let backup = try await fallback()
             return result?.fillingMissing(from: backup) ?? backup
         } catch is CancellationError { throw CancellationError() } catch {
-            if let result { return result }; throw error
+            if let result { return result }
+            throw error
         }
     }
 }

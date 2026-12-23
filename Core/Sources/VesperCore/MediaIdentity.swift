@@ -37,6 +37,7 @@ public enum MediaIdentity {
         if let tvdb = tvdbID(item) { values.insert(item.type + ":tvdb:" + String(tvdb)) }
         return values
     }
+
     /// Exact IDs only. A matching name or year is never sufficient to merge titles.
     public static func unique(_ items: [MediaItem]) -> [MediaItem] {
         var parents = Array(items.indices), owners: [String: Int] = [:]

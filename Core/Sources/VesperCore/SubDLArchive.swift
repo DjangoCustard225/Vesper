@@ -1,4 +1,5 @@
 import Foundation
+
 #if canImport(Compression)
 import Compression
 #endif
@@ -20,6 +21,7 @@ enum SubDLArchive {
             guard offset >= 0, offset <= bytes.count - 2 else { throw SubDLError.archive }
             return Int(bytes[bytes.startIndex + offset]) | Int(bytes[bytes.startIndex + offset + 1]) << 8
         }
+
         func dword(_ offset: Int) throws -> Int {
             try word(offset) | word(offset + 2) << 16
         }
@@ -27,7 +29,7 @@ enum SubDLArchive {
         let start = max(0, bytes.count - 65_557)
         guard
             let end = stride(from: bytes.count - 22, through: start, by: -1).first(where: {
-                (try? dword($0)) == 0x06054b50 && (try? word($0 + 20)) == bytes.count - $0 - 22
+                (try? dword($0)) == 0x0605_4b50 && (try? word($0 + 20)) == bytes.count - $0 - 22
             })
         else { throw SubDLError.archive }
         guard try word(end + 4) == 0, try word(end + 6) == 0,
@@ -38,7 +40,7 @@ enum SubDLArchive {
         var cursor = offset
         var entries: [Entry] = []
         for _ in 0..<count {
-            guard cursor <= end - 46, try dword(cursor) == 0x02014b50 else { throw SubDLError.archive }
+            guard cursor <= end - 46, try dword(cursor) == 0x0201_4b50 else { throw SubDLError.archive }
             let flags = try word(cursor + 8), method = try word(cursor + 10)
             let compressed = try dword(cursor + 20), expanded = try dword(cursor + 24)
             let nameLength = try word(cursor + 28), extraLength = try word(cursor + 30),
@@ -77,7 +79,7 @@ enum SubDLArchive {
             throw SubDLError.archive
         }
         let local = selected.localOffset
-        guard local <= offset - 30, try dword(local) == 0x04034b50,
+        guard local <= offset - 30, try dword(local) == 0x0403_4b50,
             try word(local + 8) == selected.method, try word(local + 6) & 1 == 0
         else { throw SubDLError.archive }
         let payload = try local + 30 + word(local + 26) + word(local + 28)
@@ -113,7 +115,7 @@ enum SubDLArchive {
 
     private static let checksumTable: [UInt32] = (0..<256).map { value in
         var crc = UInt32(value)
-        for _ in 0..<8 { crc = crc & 1 == 0 ? crc >> 1 : (crc >> 1) ^ 0xedb88320 }
+        for _ in 0..<8 { crc = crc & 1 == 0 ? crc >> 1 : (crc >> 1) ^ 0xedb8_8320 }
         return crc
     }
 

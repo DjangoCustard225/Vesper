@@ -1,6 +1,5 @@
 import CryptoKit
 import Foundation
-import UIKit
 import VesperCore
 import WidgetKit
 
@@ -46,17 +45,20 @@ final class WidgetPublisher {
 
     private init() {}
 
-    func schedule(store: AppStore, delay: Duration = .seconds(2)) {
+    @discardableResult
+    func schedule(store: AppStore, delay: Duration = .seconds(2)) -> Task<Void, Never> {
         scheduled?.cancel()
         let fire = ContinuousClock.now + delay
         scheduledFire = fire
-        scheduled = Task { [weak store] in
+        let task = Task { [weak store] in
             try? await Task.sleep(until: fire)
             guard !Task.isCancelled else { return }
             self.scheduledFire = nil
             guard let store else { return }
             await self.publish(store: store, refreshUpNext: false)
         }
+        scheduled = task
+        return task
     }
 
     /// For playback checkpoints, which arrive every 15 seconds. A publish already waiting is kept, so
@@ -109,6 +111,7 @@ final class WidgetPublisher {
                     : ArtworkDecodeSize(width: 120, height: 180, scale: 2))
             return file
         }
+
         func item(_ media: MediaItem, backdrop: Bool, poster: Bool) -> WidgetShelf.Item {
             WidgetShelf.Item(
                 id: media.id, type: media.type, title: media.name,
@@ -116,6 +119,7 @@ final class WidgetPublisher {
                 posterImage: poster ? artwork(media.poster, wide: false) : nil,
                 posterURL: media.poster, key: media.key)
         }
+
         func shelf(_ items: [MediaItem]) -> [WidgetShelf.Item] {
             items.prefix(Self.shelfLimit).enumerated().map { index, media in
                 item(media, backdrop: index < Self.shelfBackdropLimit, poster: true)
@@ -168,7 +172,7 @@ final class WidgetPublisher {
         let missing = await Task.detached(priority: .utility) {
             try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
             return candidates.filter {
-                !FileManager.default.fileExists(atPath: directory.appendingPathComponent($0.file).path)
+                !FileManager.default.fileExists(atPath: directory.appending(path: $0.file).path)
             }
         }.value
         let complete = await Self.download(missing, into: directory)
@@ -179,7 +183,7 @@ final class WidgetPublisher {
             // Remove artwork no longer shown, and files from older versions.
             for name in (try? FileManager.default.contentsOfDirectory(atPath: directory.path)) ?? []
             where !keep.contains(name) {
-                try? FileManager.default.removeItem(at: directory.appendingPathComponent(name))
+                try? FileManager.default.removeItem(at: directory.appending(path: name))
             }
             return true
         }.value
@@ -230,7 +234,7 @@ final class WidgetPublisher {
                 for: job.url, size: job.size, priority: .prefetch),
             let data = image.jpegData(compressionQuality: 0.8)
         else { return false }
-        return (try? data.write(to: directory.appendingPathComponent(job.file), options: .atomic)) != nil
+        return (try? data.write(to: directory.appending(path: job.file), options: .atomic)) != nil
     }
 
     /// Episode title for shows, time left for movies.

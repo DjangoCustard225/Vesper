@@ -11,29 +11,35 @@ struct DataSettingsView: View {
     @State private var chosenParts: VesperBackup.Parts?
     @State private var exporting = false
     @State private var importing = false
-    @State private var message: String?
     @State private var working = false
+    @State private var cacheSize: Int?
 
     var body: some View {
         Form {
             Section {
                 Button("Export Backup", systemImage: "square.and.arrow.up") { choosingParts = true }
                 Button("Import Backup", systemImage: "square.and.arrow.down") { importing = true }
+            } header: {
+                Text("Backup")
             } footer: {
-                Text("Move your library, add-ons and API keys to another device.")
+                Text(
+                    "Move your library, add-ons and keys to another device. Importing keeps what’s already here."
+                )
             }
             Section {
+                LabeledContent("Cache") {
+                    Text(cacheSize?.formatted(.byteCount(style: .file)) ?? "…")
+                }
                 Button {
                     working = true
                     Task {
                         defer { working = false }
                         do {
                             try await store.clearCache()
-                            Haptics.play(.success)
-                            message = "Cache cleared."
+                            await measureCache()
+                            NoticePill.success("Cache cleared")
                         } catch {
-                            Haptics.play(.error)
-                            message = error.localizedDescription
+                            NoticePill.error(error.localizedDescription)
                         }
                     }
                 } label: {
@@ -43,6 +49,12 @@ struct DataSettingsView: View {
                         if store.isClearingCache { ProgressView().controlSize(.small) }
                     }
                 }
+            } header: {
+                Text("Storage")
+            } footer: {
+                Text(
+                    "Your library, history and downloads won’t be deleted."
+                )
             }
             Section {
                 Button("Export Diagnostics", systemImage: "doc.text") {
@@ -51,25 +63,29 @@ struct DataSettingsView: View {
                             document = ExportDocument(data: try await DiagnosticRecorder.shared.export())
                             filename = AppIdentity.filePrefix + "-diagnostics"
                             exporting = true
-                        } catch { message = error.localizedDescription }
+                        } catch { NoticePill.error(error.localizedDescription) }
                     }
                 }
+            } header: {
+                Text("Help")
+            } footer: {
+                Text("For reporting a problem. Contains no titles, links or keys.")
             }
-        }.disabled(working || store.isClearingCache).appScrollEdges().navigationTitle("Data")
+        }.disabled(working || store.isClearingCache).appScrollEdges().navigationTitle("Backup & Storage")
             .navigationBarTitleDisplayMode(.inline)
+            .task { await measureCache() }
             .fileExporter(
                 isPresented: $exporting, document: document, contentType: .json, defaultFilename: filename
             ) { result in
                 switch result {
                 case .success: Haptics.play(.success)
                 case .failure(let error):
-                    Haptics.play(.error)
-                    message = error.localizedDescription
+                    NoticePill.error(error.localizedDescription)
                 }
             }
             .fileImporter(isPresented: $importing, allowedContentTypes: [.json]) { result in
                 guard case .success(let url) = result else {
-                    if case .failure(let error) = result { message = error.localizedDescription }
+                    if case .failure(let error) = result { NoticePill.error(error.localizedDescription) }
                     return
                 }
                 working = true
@@ -77,22 +93,21 @@ struct DataSettingsView: View {
                     defer { working = false }
                     do {
                         let contents = try await Task.detached { try VesperBackup.read(url) }.value
-                        message = try await VesperBackup.restore(contents, store: store)
-                        Haptics.play(.success)
+                        NoticePill.success(try await VesperBackup.restore(contents, store: store))
                     } catch {
-                        Haptics.play(.error)
-                        message = error.localizedDescription
+                        NoticePill.error(error.localizedDescription)
                     }
                 }
             }
             .sheet(isPresented: $choosingParts, onDismiss: exportChosenParts) {
                 BackupPartsSheet { chosenParts = $0 }
             }
-            .alert("Data", isPresented: Binding(get: { message != nil }, set: { if !$0 { message = nil } })) {
-                Button("OK") { message = nil }
-            } message: {
-                Text(message ?? "")
-            }
+    }
+
+    private func measureCache() async {
+        cacheSize = await Task.detached(priority: .utility) {
+            CacheSweep.size(of: FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0])
+        }.value
     }
 
     private func exportChosenParts() {
@@ -102,7 +117,7 @@ struct DataSettingsView: View {
             document = ExportDocument(data: try VesperBackup.export(parts, store: store))
             filename = AppIdentity.filePrefix + "-backup"
             exporting = true
-        } catch { message = error.localizedDescription }
+        } catch { NoticePill.error(error.localizedDescription) }
     }
 }
 
@@ -124,7 +139,7 @@ private struct BackupPartsSheet: View {
                 } footer: {
                     if keys || addons {
                         Text(
-                            "API keys, Usenet passwords and add-on links are saved as plain text. Keep the file private. Trakt and Simkl sign in on each device."
+                            "Keep this file private. Keys, passwords and add-on links in it aren’t encrypted. Trakt and SIMKL aren’t included."
                         )
                     }
                 }

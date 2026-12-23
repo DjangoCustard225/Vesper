@@ -1,5 +1,5 @@
-import VesperCore
 import UIKit
+import VesperCore
 
 enum AppIdentity {
     static let displayName = "Vesper"

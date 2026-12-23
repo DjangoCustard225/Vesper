@@ -8,15 +8,13 @@ public enum VideoPlayer: String, CaseIterable, Identifiable, Codable, Sendable {
 
     public var title: String {
         switch self {
-        case .aether: "AVPlayer"
+        case .aether: "Vesper"
         case .vlc: "VLC"
         case .infuse: "Infuse"
         case .outplayer: "Outplayer"
         }
     }
     public var isInternal: Bool { self == .aether }
-
-    public static var externalPlayers: [VideoPlayer] { [.vlc, .infuse, .outplayer] }
 
     public var detectionURL: URL? {
         switch self {
@@ -41,6 +39,7 @@ public enum VideoPlayer: String, CaseIterable, Identifiable, Codable, Sendable {
         return players.first(where: { $0 == .infuse })
             ?? players.first(where: { $0.detectionURL != nil }) ?? players.first ?? self
     }
+
     public static func preferred(storedValue: String?) -> VideoPlayer {
         storedValue.flatMap(VideoPlayer.init(rawValue:)) ?? .aether
     }

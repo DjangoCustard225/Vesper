@@ -29,7 +29,7 @@ struct SubDLSearchView: View {
                 HStack {
                     Text("Language").font(.headline)
                     Spacer()
-                    SubDLLanguagePicker("Language", selection: $language)
+                    LanguagePicker("Language", selection: $language)
                         .pickerStyle(.menu).labelsHidden().tint(.white).disabled(selected != nil)
                 }
                 .padding(.horizontal, 14).padding(.vertical, 8)
@@ -87,7 +87,9 @@ struct SubDLSearchView: View {
             .task(id: "\(language):\(attempt)") {
                 let query = language, id = UUID()
                 searchID = id
-                loading = true; error = nil; results = []
+                loading = true
+                error = nil
+                results = []
                 defer { if searchID == id { loading = false } }
                 do {
                     let value = try await subdl().search(media: media, videoID: videoID, language: query)
@@ -100,7 +102,6 @@ struct SubDLSearchView: View {
                 }
             }
             .fullNameSheet($fullName)
-            .onAppear { Task.detached(priority: .utility) { SubDLClient.removeOldDownloads() } }
             .onDisappear {
                 download?.cancel()
                 download = nil
@@ -117,12 +118,19 @@ struct SubDLSearchView: View {
 
     private func fetch(_ result: SubDLSubtitle) {
         guard selected == nil else { return }
-        selected = result; error = nil
+        selected = result
+        error = nil
         download = Task {
-            defer { selected = nil; download = nil }
+            defer {
+                selected = nil
+                download = nil
+            }
             do {
                 let url = try await subdl().download(result)
-                guard !Task.isCancelled else { try? FileManager.default.removeItem(at: url); return }
+                guard !Task.isCancelled else {
+                    try? FileManager.default.removeItem(at: url)
+                    return
+                }
                 select(url, result)
                 dismiss()
             } catch is CancellationError {} catch {

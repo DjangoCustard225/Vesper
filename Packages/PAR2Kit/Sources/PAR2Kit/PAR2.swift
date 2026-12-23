@@ -7,8 +7,8 @@
 //  that produces wrong bytes is reported as failed rather than silently shipping corruption.
 //
 
-import Foundation
 import CryptoKit
+import Foundation
 
 public struct PAR2FileStatus: Sendable, Equatable {
     public let name: String
@@ -41,7 +41,10 @@ public final class PAR2Job {
     private let directory: URL
     private let recoverySet: PAR2RecoverySet
     private let files: [PAR2FileDescription]
-    private struct Block { let fileIndex: Int; let localSlice: Int }
+    private struct Block {
+        let fileIndex: Int
+        let localSlice: Int
+    }
     private let blocks: [Block]
     private let baseLogs: [Int]
 
@@ -82,7 +85,7 @@ public final class PAR2Job {
     private func fileURL(for name: String) -> URL {
         var component = (name as NSString).lastPathComponent
         if component.isEmpty || component == "." || component == ".." { component = "recovered.bin" }
-        return directory.appendingPathComponent(component)
+        return directory.appending(path: component)
     }
 
     // MARK: - Filename restoration

@@ -1,5 +1,4 @@
 import SwiftUI
-import UIKit
 import UsenetEngine
 import VesperCore
 
@@ -16,6 +15,8 @@ import VesperCore
     private var episodeTarget: UsenetEpisodeTarget?
     private var makeRequest: ((URL, UsenetVideo) -> PlaybackRequest)?
     private var operation: Task<Void, Never>?
+    /// What the open video was prepared from, so it can be prepared again if it fails.
+    private var input: (source: StreamSource?, data: Data?, passwords: [String])?
 
     func prepare(
         source: StreamSource? = nil, data: Data? = nil, episodeTarget: UsenetEpisodeTarget? = nil,
@@ -73,21 +74,19 @@ import VesperCore
         cancel()
         let token = UUID()
         stage = .preparing
-        self.token = token; self.makeRequest = makeRequest; preparing = true; error = nil
+        self.token = token
+        self.makeRequest = makeRequest
+        preparing = true
+        error = nil
         return token
     }
 
     private func loadVideos(
         token: UUID, source: StreamSource? = nil, data: Data? = nil, passwords: [String] = []
     ) async {
+        input = (source, data, passwords)
         do {
-            let catalog = try await UsenetService.shared.prepare(
-                token: token, source: source, data: data, name: importedName, passwords: passwords,
-                episodeTarget: episodeTarget,
-                onStage: { [weak self] stage in
-                    guard self?.token == token else { return }
-                    self?.stage = stage
-                })
+            let catalog = try await catalog(token: token)
             let matched = episodeTarget.map { target in catalog.filter(target.matches) } ?? []
             let videos = matched.isEmpty ? catalog : matched
             guard !videos.isEmpty else { throw UsenetError.noVideo }
@@ -96,7 +95,8 @@ import VesperCore
             if videos.count == 1, let video = videos.first, episodeTarget == nil || matched.count == 1 {
                 await play(video, token: token)
             } else {
-                choices = videos; preparing = false
+                choices = videos
+                preparing = false
             }
         } catch {
             await failed(
@@ -105,29 +105,74 @@ import VesperCore
         }
     }
 
-    func choose(_ video: UsenetVideo) { selected = video; choices = [] }
+    private func catalog(token: UUID) async throws -> [UsenetVideo] {
+        try await UsenetService.shared.prepare(
+            token: token, source: input?.source, data: input?.data, name: importedName,
+            passwords: input?.passwords ?? [], episodeTarget: episodeTarget,
+            onStage: { [weak self] stage in
+                guard self?.token == token else { return }
+                self?.stage = stage
+            })
+    }
+
+    /// Prepares the video again with new connections and a new local stream, for the player to
+    /// reopen after a failure.
+    private func reopen(_ video: UsenetVideo, token: UUID) async throws -> URL {
+        guard self.token == token else { throw CancellationError() }
+        error = nil
+        let videos = try await catalog(token: token)
+        try Task.checkCancellation()
+        guard self.token == token else { throw CancellationError() }
+        guard let same = videos.first(where: { $0.name == video.name && $0.length == video.length }) else {
+            throw UsenetError.noVideo
+        }
+        return try await open(same, token: token)
+    }
+
+    private func open(_ video: UsenetVideo, token: UUID) async throws -> URL {
+        try await UsenetService.shared.open(video, token: token) { [weak self] message in
+            self?.error = message
+        }
+    }
+
+    func choose(_ video: UsenetVideo) {
+        selected = video
+        choices = []
+    }
+
     func finishChoosing() {
-        guard let token, let video = selected else { cancel(); return }
-        selected = nil; preparing = true
+        guard let token, let video = selected else {
+            cancel()
+            return
+        }
+        selected = nil
+        preparing = true
         operation = Task { await self.play(video, token: token) }
     }
+
     private func play(_ video: UsenetVideo, token: UUID) async {
         guard self.token == token else { return }
         stage = .openingVideo
         do {
-            let url = try await UsenetService.shared.open(video, token: token) { [weak self] message in
-                self?.error = message
-            }
+            let url = try await open(video, token: token)
             try Task.checkCancellation()
             guard self.token == token else { return }
-            request = makeRequest?(url, video); preparing = false
+            var request = makeRequest?(url, video)
+            request?.reopen = { [weak self] in
+                guard let self else { throw CancellationError() }
+                return try await self.reopen(video, token: token)
+            }
+            self.request = request
+            preparing = false
         } catch {
             await failed(error, token: token, fallback: "The local video stream could not start.")
         }
     }
+
     private func failed(_ failure: Error, token: UUID, fallback: String) async {
         guard self.token == token else { return }
-        preparing = false; readingFile = false
+        preparing = false
+        readingFile = false
         if !(failure is CancellationError) {
             error =
                 (failure as? UsenetError)?.localizedDescription ?? (failure as? NZBFinderError)?
@@ -135,11 +180,24 @@ import VesperCore
         }
         await UsenetService.shared.stop(token)
     }
-    func finished() { request = nil; cancel() }
+
+    func finished() {
+        request = nil
+        cancel()
+    }
+
     func cancel() {
-        operation?.cancel(); operation = nil
-        let previous = token; token = nil; selected = nil; choices = []; preparing = false;
-        readingFile = false; makeRequest = nil; episodeTarget = nil
+        operation?.cancel()
+        operation = nil
+        let previous = token
+        token = nil
+        selected = nil
+        choices = []
+        preparing = false
+        readingFile = false
+        makeRequest = nil
+        episodeTarget = nil
+        input = nil
         Task { await UsenetService.shared.stop(previous) }
     }
 }
@@ -148,17 +206,17 @@ private struct UsenetPlaybackPresentation: ViewModifier {
     @Environment(AppStore.self) private var store
     @Bindable var coordinator: UsenetPlaybackCoordinator
     let onDismiss: () -> Void
-    let showsErrorAlert: Bool
     let presentationReady: Bool
     func body(content: Content) -> some View {
-        content.background {
-            UsenetPlaybackLifetime(playback: coordinator).frame(width: 0, height: 0)
+        // Covering the page with a picker or player must not cancel its work. Leaving the page does.
+        content.onRemoval { [coordinator] in coordinator.finished() }.background {
             BuiltInPlayerPresentation(
                 request: Binding(
                     get: { presentationReady ? coordinator.request : nil }, set: { coordinator.request = $0 }),
                 gesturePreferences: store.playerGestures, players: [.aether],
                 onDismiss: {
-                    coordinator.finished(); onDismiss()
+                    coordinator.finished()
+                    onDismiss()
                 }
             ) { _ in }
         }
@@ -175,45 +233,25 @@ private struct UsenetPlaybackPresentation: ViewModifier {
                     } label: {
                         VStack(alignment: .leading, spacing: 5) {
                             Text(video.name).foregroundStyle(.primary)
-                            Text(ByteCountFormatter.string(fromByteCount: video.length, countStyle: .file))
+                            Text(video.length.formatted(.byteCount(style: .file)))
                                 .font(.caption).foregroundStyle(.secondary)
                         }.frame(minHeight: Design.minimumHitTarget, alignment: .leading)
                     }
                 }.navigationTitle("Choose a Video").navigationBarTitleDisplayMode(.inline)
             }.presentationDetents([.medium, .large]).presentationDragIndicator(.visible)
         }
-        .alert(
-            "Usenet",
-            isPresented: Binding(
-                get: { showsErrorAlert && coordinator.error != nil },
-                set: { if showsErrorAlert && !$0 { coordinator.error = nil } })
-        ) {
-            Button("OK") { coordinator.error = nil }
-        } message: {
-            Text(coordinator.error ?? "")
-        }
-    }
-}
-/// Covering the page with a picker or player must not cancel its work. Removal from navigation does.
-private struct UsenetPlaybackLifetime: UIViewRepresentable {
-    let playback: UsenetPlaybackCoordinator
-    func makeCoordinator() -> UsenetPlaybackCoordinator { playback }
-    func makeUIView(context: Context) -> UIView { UIView() }
-    func updateUIView(_ view: UIView, context: Context) {}
-    static func dismantleUIView(_ view: UIView, coordinator: UsenetPlaybackCoordinator) {
-        coordinator.finished()
     }
 }
 
 extension View {
     func usenetPlayback(
-        _ coordinator: UsenetPlaybackCoordinator, showsErrorAlert: Bool = true,
+        _ coordinator: UsenetPlaybackCoordinator,
         presentationReady: Bool = true,
         onDismiss: @escaping () -> Void = {}
     ) -> some View {
         modifier(
             UsenetPlaybackPresentation(
-                coordinator: coordinator, onDismiss: onDismiss, showsErrorAlert: showsErrorAlert,
+                coordinator: coordinator, onDismiss: onDismiss,
                 presentationReady: presentationReady))
     }
 }

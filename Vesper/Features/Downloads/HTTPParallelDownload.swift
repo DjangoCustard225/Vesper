@@ -1,7 +1,4 @@
 import Foundation
-#if canImport(FoundationNetworking)
-import FoundationNetworking
-#endif
 import VesperCore
 
 private final class HTTPRangeProgress: NSObject, URLSessionDownloadDelegate, @unchecked Sendable {
@@ -16,12 +13,16 @@ private final class HTTPRangeProgress: NSObject, URLSessionDownloadDelegate, @un
     private var cancelled = false
     private var staged: (URL, URLResponse)?
     private var stagingError: Error?
-    private let location = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    private let location = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
     func download(session: URLSession, request: URLRequest) async throws -> (URL, URLResponse) {
         try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
                 lock.lock()
-                if cancelled { lock.unlock(); continuation.resume(throwing: CancellationError()); return }
+                if cancelled {
+                    lock.unlock()
+                    continuation.resume(throwing: CancellationError())
+                    return
+                }
                 self.continuation = continuation
                 let task = session.downloadTask(with: request)
                 self.task = task
@@ -29,17 +30,25 @@ private final class HTTPRangeProgress: NSObject, URLSessionDownloadDelegate, @un
                 task.resume()
             }
         } onCancel: {
-            self.lock.lock(); self.cancelled = true
-            let task = self.task; self.lock.unlock(); task?.cancel()
+            self.lock.lock()
+            self.cancelled = true
+            let task = self.task
+            self.lock.unlock()
+            task?.cancel()
         }
     }
+
     init(identity: HTTPRangeIdentity, range: Range<Int64>, report: @escaping @Sendable (Int64) -> Void) {
-        self.identity = identity; self.range = range; self.report = report
+        self.identity = identity
+        self.range = range
+        self.report = report
     }
+
     func urlSession(
         _ session: URLSession, downloadTask: URLSessionDownloadTask, didFinishDownloadingTo location: URL
     ) {
-        lock.lock(); defer { lock.unlock() }
+        lock.lock()
+        defer { lock.unlock() }
         guard rejection == nil, !cancelled else { return }
         do {
             guard let response = downloadTask.response else { throw DownloadFailure.response }
@@ -47,11 +56,15 @@ private final class HTTPRangeProgress: NSObject, URLSessionDownloadDelegate, @un
             staged = (self.location, response)
         } catch { stagingError = error }
     }
+
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
         lock.lock()
-        let continuation = self.continuation; self.continuation = nil; self.task = nil
+        let continuation = self.continuation
+        self.continuation = nil
+        self.task = nil
         let failure: Error? = cancelled ? CancellationError() : (rejection ?? error ?? stagingError)
-        let staged = self.staged; self.staged = nil
+        let staged = self.staged
+        self.staged = nil
         lock.unlock()
         if let failure {
             try? FileManager.default.removeItem(at: location)
@@ -62,6 +75,7 @@ private final class HTTPRangeProgress: NSObject, URLSessionDownloadDelegate, @un
             continuation?.resume(throwing: DownloadFailure.response)
         }
     }
+
     func urlSession(
         _ session: URLSession, downloadTask: URLSessionDownloadTask, didWriteData bytesWritten: Int64,
         totalBytesWritten: Int64, totalBytesExpectedToWrite: Int64
@@ -87,11 +101,15 @@ private final class HTTPRangeProgress: NSObject, URLSessionDownloadDelegate, @un
             } else {
                 rejection = .invalidRange
             }
-            if rejection != nil { downloadTask.cancel(); return }
+            if rejection != nil {
+                downloadTask.cancel()
+                return
+            }
         }
         let now = ProcessInfo.processInfo.systemUptime
         guard now - last >= 1 else { return }
-        last = now; report(totalBytesWritten)
+        last = now
+        report(totalBytesWritten)
     }
 }
 
@@ -111,15 +129,18 @@ actor HTTPParallelDownload {
     private var inFlight: [Int: Int64] = [:]
     private var lastProgress: TimeInterval = 0
     private let ranges: [Range<Int64>]
-    private var journalURL: URL { root.appendingPathComponent("ranges.json") }
-    private func part(_ index: Int) -> URL { root.appendingPathComponent("\(index).part") }
+    private var journalURL: URL { root.appending(path: "ranges.json") }
+    private func part(_ index: Int) -> URL { root.appending(path: "\(index).part") }
 
     init(
         root: URL, source: URL, identity: HTTPRangeIdentity, cellular: Bool,
         report: @escaping @Sendable (Int64, Int64) async -> Void,
         finishing: @escaping @Sendable (DownloadWorkProgress) async -> Void = { _ in }
     ) {
-        self.root = root; self.source = source; self.identity = identity; self.report = report
+        self.root = root
+        self.source = source
+        self.identity = identity
+        self.report = report
         self.finishing = finishing
         self.cellular = cellular
         ranges = HTTPDownloadPolicy.ranges(total: identity.total)
@@ -153,7 +174,7 @@ actor HTTPParallelDownload {
         }
         try Task.checkCancellation()
         guard completed.count == ranges.count else { throw DownloadFailure.incomplete }
-        let assembled = root.appendingPathComponent("assembled.partial")
+        let assembled = root.appending(path: "assembled.partial")
         try? FileManager.default.removeItem(at: assembled)
         guard FileManager.default.createFile(atPath: assembled.path, contents: nil) else {
             throw DownloadFailure.storage
@@ -180,9 +201,13 @@ actor HTTPParallelDownload {
                         }
                     }
                     try input.close()
-                } catch { try? input.close(); throw error }
+                } catch {
+                    try? input.close()
+                    throw error
+                }
             }
-            try output.synchronize(); try output.close()
+            try output.synchronize()
+            try output.close()
             try Task.checkCancellation()
             await finishing(DownloadWorkProgress(.assembling, fraction: 1))
             guard DownloadFiles.size(assembled) == identity.total else { throw DownloadFailure.incomplete }
@@ -193,8 +218,13 @@ actor HTTPParallelDownload {
             try FileManager.default.moveItem(at: assembled, to: destination)
             try DownloadFiles.protect(destination)
             return DownloadReceipt(location: destination, status: 200, mime: nil, total: identity.total)
-        } catch { try? output.close(); try? FileManager.default.removeItem(at: assembled); throw error }
+        } catch {
+            try? output.close()
+            try? FileManager.default.removeItem(at: assembled)
+            throw error
+        }
     }
+
     private func fetch(_ index: Int) async throws {
         let range = ranges[index]
         var request = URLRequest(url: source)
@@ -205,7 +235,8 @@ actor HTTPParallelDownload {
             Task { await self.received(index, bytes: bytes) }
         }
         let configuration = URLSessionConfiguration.ephemeral
-        configuration.urlCache = nil; configuration.httpCookieStorage = nil
+        configuration.urlCache = nil
+        configuration.httpCookieStorage = nil
         configuration.allowsCellularAccess = cellular
         configuration.timeoutIntervalForRequest = 60
         configuration.timeoutIntervalForResource = 7 * 24 * 3600
@@ -236,16 +267,19 @@ actor HTTPParallelDownload {
         try? FileManager.default.removeItem(at: part(index))
         try FileManager.default.moveItem(at: temporary, to: part(index))
         try DownloadFiles.protect(part(index))
-        completed.insert(index); inFlight[index] = nil
+        completed.insert(index)
+        inFlight[index] = nil
         try JSONEncoder().encode(Journal(identity: identity, completed: completed)).write(
             to: journalURL, options: .atomic)
         await emitProgress(force: true)
     }
+
     private func received(_ index: Int, bytes: Int64) async {
         guard !completed.contains(index) else { return }
         inFlight[index] = min(Int64(ranges[index].count), max(0, bytes))
         await emitProgress(force: false)
     }
+
     private func emitProgress(force: Bool) async {
         let now = ProcessInfo.processInfo.systemUptime
         guard force || now - lastProgress >= 1 else { return }

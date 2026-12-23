@@ -26,6 +26,8 @@ struct HomeUpNext: View {
         let seeds: [UpNext.Seed]
         let metadata: String
         let addons: UUID
+        /// New episodes air without any change here, so a Home that had grown old asks again.
+        let freshness: UUID
     }
 
     private struct Selection: Identifiable {
@@ -37,7 +39,8 @@ struct HomeUpNext: View {
     var body: some View {
         let request = Request(
             seeds: store.upNextSeeds,
-            metadata: store.metadataConfigurationRevision, addons: store.addonRevision)
+            metadata: store.metadataConfigurationRevision, addons: store.addonRevision,
+            freshness: store.homeFreshness)
         VStack(alignment: .leading, spacing: 12) {
             if !feed.items.isEmpty {
                 VStack(alignment: .leading, spacing: 12) {
@@ -91,6 +94,7 @@ private struct UpNextShelf: View {
             LazyHStack(spacing: 14) {
                 ForEach(items) { item in
                     UpNextCard(item: item, play: { play(item) }, viewDetails: viewDetails)
+                        .shelfScrollMotion()
                         .onGeometryChange(for: CGFloat.self) {
                             $0.size.width
                         } action: {
@@ -118,14 +122,12 @@ private struct UpNextCard: View {
     let play: () -> Void
     let viewDetails: (MediaItem) -> Void
     @State private var showingDescription = false
-    @Namespace private var zoom
 
     private var isNew: Bool { UpNext.isNewEpisode(item.episode) }
 
     var body: some View {
         Button(action: play) {
             HomePlaybackCard(item: item.media, subtitle: item.episode.label, isNewEpisode: isNew)
-                .zoomSource("card", in: zoom)
         }.buttonStyle(.plain).hoverEffect(.lift)
             .accessibilityLabel(
                 "Play \(item.media.name), \(isNew ? "new episode, " : "")\(item.episode.label)"
@@ -189,7 +191,7 @@ private struct UpNextCard: View {
             Button("Episode description", systemImage: "text.alignleft") { showingDescription = true }
         }
         NavigationLink {
-            DetailView(item: item.media).zoomTransition(from: "card", in: zoom)
+            DetailView(item: item.media)
         } label: {
             Label("View Details", systemImage: "info.circle")
         }

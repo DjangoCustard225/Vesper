@@ -1,28 +1,23 @@
 import Foundation
 
-public struct HeroCatalog: Identifiable, Sendable {
-    public let id: String
-    public let title: String
-    public let items: [MediaItem]
-
-    public init(id: String, title: String, items: [MediaItem]) {
-        self.id = id
-        self.title = title
-        self.items = items
-    }
+struct HeroCatalog: Sendable {
+    let id: String
+    let items: [MediaItem]
+    var isLoading = false
 }
 
 public enum HeroCatalogSelection {
     public static let automaticID = "automatic"
 
     /// A handful of titles, so each one feels chosen.
-    public static let pageLimit = 8
+    static let pageLimit = 8
 
-    public static func items(preferredID: String, catalogs: [HeroCatalog]) -> [MediaItem] {
-        guard
-            let catalog = catalogs.first(where: { $0.id == preferredID && !$0.items.isEmpty })
-                ?? catalogs.first(where: { !$0.items.isEmpty })
-        else { return [] }
+    /// The chosen catalog's titles, or else the first catalog's that has any. Nothing while the catalog
+    /// that should supply them is still loading, so another's titles don't show first and get swapped out.
+    static func items(preferredID: String, catalogs: [HeroCatalog]) -> [MediaItem] {
+        let candidates =
+            catalogs.filter { $0.id == preferredID } + catalogs.filter { $0.id != preferredID }
+        guard let catalog = candidates.first(where: { !$0.items.isEmpty || $0.isLoading }) else { return [] }
         return Array(MediaIdentity.unique(catalog.items).prefix(pageLimit))
     }
 }

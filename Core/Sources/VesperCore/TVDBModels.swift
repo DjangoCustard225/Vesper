@@ -38,6 +38,7 @@ struct TVDBResponse<Value: Codable & Sendable>: Codable, Sendable {
     let data: Value?
     let links: TVDBLinks?
 }
+
 struct TVDBLinks: Codable, Sendable { let next: String? }
 struct TVDBLogin: Codable, Sendable { let token: String }
 struct TVDBRemoteMatch: Codable, Sendable { let series: TVDBRecord? }
@@ -53,6 +54,7 @@ struct TVDBRemoteID: Codable, Sendable {
         return number
     }
 }
+
 struct TVDBNamedRecord: Codable, Sendable {
     let id: Int?
     let name: String?
@@ -60,14 +62,17 @@ struct TVDBNamedRecord: Codable, Sendable {
     let recordType: String?
     let type: String?
 }
+
 struct TVDBSeason: Codable, Sendable {
     let number: Int?
     let type: TVDBNamedRecord?
 }
+
 struct TVDBTranslation: Codable, Sendable {
     let language: String?
     let overview: String?
 }
+
 struct TVDBTranslations: Codable, Sendable { let overviewTranslations: [TVDBTranslation]? }
 struct TVDBArtwork: Codable, Sendable {
     let image: String?
@@ -77,6 +82,7 @@ struct TVDBArtwork: Codable, Sendable {
     let width: Int?
     var includesText: Bool? = nil
 }
+
 struct TVDBCharacter: Codable, Sendable {
     let peopleId: Int?
     let personName: String?
@@ -85,6 +91,7 @@ struct TVDBCharacter: Codable, Sendable {
     let peopleType: String?
     let sort: Int?
 }
+
 struct TVDBSeries: Codable, Sendable {
     let id: Int
     let overview: String?
@@ -176,6 +183,7 @@ struct TVDBSeries: Codable, Sendable {
             imdbID: imdb, seasons: seasons, provider: .tvdb, linkedTMDBID: tmdb)
     }
 }
+
 extension TVDBNamedRecord {
     var typeIsOfficial: Bool {
         type?.lowercased() == "official" || slug?.lowercased() == "official"
@@ -183,10 +191,12 @@ extension TVDBNamedRecord {
             || name?.lowercased() == "official order"
     }
 }
+
 struct TVDBEpisodes: Codable, Sendable {
     let series: TVDBRecord?
     let episodes: [TVDBEpisode]?
 }
+
 struct TVDBEpisode: Codable, Sendable {
     let id: Int
     let seriesId: Int?
@@ -198,11 +208,13 @@ struct TVDBEpisode: Codable, Sendable {
     let aired: String?
     let runtime: Int?
 }
+
 struct TVDBPerson: Codable, Sendable {
     struct Biography: Codable, Sendable {
         let biography: String?
         let language: String?
     }
+
     struct Alias: Codable, Sendable {
         let name: String?
         let language: String?
@@ -240,6 +252,7 @@ struct TVDBPerson: Codable, Sendable {
             }
             return value
         }
+
         func date(_ value: String?) -> String? {
             clean(value).flatMap { PersonProfile.date($0) == nil ? nil : String($0.prefix(10)) }
         }
@@ -270,6 +283,7 @@ enum TVDBImage {
         return url.absoluteString
     }
 }
+
 extension String {
     var nonempty: String? { trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : self }
 }

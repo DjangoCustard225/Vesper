@@ -1,6 +1,5 @@
 import SwiftUI
 import UIKit
-import Observation
 import UsenetEngine
 import VesperCore
 
@@ -110,10 +109,12 @@ struct UsenetPreparationScreen: UIViewControllerRepresentable {
         presenter.update = self
         return presenter
     }
+
     func updateUIViewController(_ presenter: Presenter, context: Context) {
         presenter.update = self
         presenter.synchronize()
     }
+
     static func dismantleUIViewController(_ presenter: Presenter, coordinator: ()) { presenter.finish() }
 
     final class Presenter: UIViewController {
@@ -130,11 +131,13 @@ struct UsenetPreparationScreen: UIViewControllerRepresentable {
                 self?.synchronize()
             }
         }
+
         isolated deinit { activation.map(NotificationCenter.default.removeObserver) }
         override func viewDidAppear(_ animated: Bool) {
             super.viewDidAppear(animated)
             synchronize()
         }
+
         func synchronize() {
             guard !dismissing, let update else { return }
             let observation = UUID()
@@ -152,7 +155,10 @@ struct UsenetPreparationScreen: UIViewControllerRepresentable {
                 if screen != nil { finish() } else if !active { cancelled = false }
                 return
             }
-            guard active else { finish(); return }
+            guard active else {
+                finish()
+                return
+            }
             var content = update.content
             content.stage = stage
             let cancel = content.cancel
@@ -162,17 +168,14 @@ struct UsenetPreparationScreen: UIViewControllerRepresentable {
                 cancel()
                 self.finish()
             }
-            if let screen { screen.rootView = content; return }
+            if let screen {
+                screen.rootView = content
+                return
+            }
             guard UIApplication.shared.applicationState == .active, viewIfLoaded?.window != nil else {
                 return
             }
-            var presenter: UIViewController = self
-            while let parent = presenter.parent { presenter = parent }
-            guard presenter.presentedViewController == nil, !presenter.isBeingDismissed else { return }
-            if presenter.isBeingPresented {
-                presenter.transitionCoordinator?.animate(alongsideTransition: nil) { [weak self] _ in
-                    Task { @MainActor in self?.synchronize() }
-                }
+            guard let presenter = readyPresenter(retry: { [weak self] in self?.synchronize() }) else {
                 return
             }
             let screen = UsenetPreparationController(rootView: content)
@@ -184,16 +187,21 @@ struct UsenetPreparationScreen: UIViewControllerRepresentable {
                 self?.synchronize()
             }
         }
+
         func finish() {
             guard !dismissing else { return }
-            guard let screen else { update?.onDismiss(); return }
+            guard let screen else {
+                update?.onDismiss()
+                return
+            }
             // A fast lookup or cancellation can finish while the presentation animation is running.
             // Its completion calls synchronize again after UIKit can safely dismiss the screen.
             guard !screen.isBeingPresented else { return }
             dismissing = true
             screen.dismiss(animated: update?.reduceMotion != true) { [weak self] in
                 guard let self else { return }
-                self.screen = nil; self.dismissing = false
+                self.screen = nil
+                self.dismissing = false
                 OrientationLock.release()
                 self.update?.onDismiss()
                 if self.update?.isActive() == true && !self.cancelled { self.synchronize() }

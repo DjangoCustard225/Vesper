@@ -8,9 +8,6 @@ struct CatalogSettingsView: View {
     var body: some View {
         List {
             Section {
-                NavigationLink("Create Combined Catalog") { CombinedCatalogEditor() }
-            }
-            Section {
                 ForEach(store.catalogs) { catalog in
                     HStack(spacing: 12) {
                         Toggle("Show \(store.catalogTitle(catalog))", isOn: visibility(catalog))
@@ -43,9 +40,22 @@ struct CatalogSettingsView: View {
                     proposed.order = order + proposed.order.filter { !order.contains($0) }
                     store.saveCatalogPreferences(proposed)
                 }
+            } footer: {
+                Text(
+                    "Tap a catalog to rename it. Tap Edit to reorder."
+                )
             }
             Section {
-                Button("Reset All", role: .destructive) { resetting = true }
+                NavigationLink {
+                    CombinedCatalogEditor()
+                } label: {
+                    Label("Combine Catalogs", systemImage: "square.stack.3d.up")
+                }
+            } footer: {
+                Text("Mix several catalogs into one row.")
+            }
+            Section {
+                Button("Reset All Catalogs", role: .destructive) { resetting = true }
             }
         }
         .toolbar { EditButton() }

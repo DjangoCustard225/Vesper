@@ -9,7 +9,7 @@ public enum StreamPolicy {
         guard needsRefresh(source, fetchedAt: fetchedAt) else { return source }
         let sources = try await fetch()
         try Task.checkCancellation()
-        guard let fresh = refreshedMatch(for: source, in: sources), isPlayable(fresh),
+        guard let fresh = sameFile(as: source, in: sources), isPlayable(fresh),
             !needsRefresh(fresh, fetchedAt: Date())
         else { throw PlaybackError.sourceChanged }
         return fresh
@@ -38,11 +38,6 @@ public enum StreamPolicy {
         encoder.outputFormatting = .sortedKeys
         return ResponseCache.fingerprint(
             String(data: (try? encoder.encode(identity)) ?? Data(), encoding: .utf8) ?? "")
-    }
-
-    public static func unique(_ sources: [StreamSource]) -> [StreamSource] {
-        var seen = Set<String>()
-        return sources.filter { seen.insert(identity($0)).inserted }
     }
 
     public static func isPlayable(_ source: StreamSource) -> Bool {
@@ -97,6 +92,22 @@ public enum StreamPolicy {
             return true
         }
         // Ambiguous results require the user to choose again; never substitute another file.
+        return matches.count == 1 ? matches.first : nil
+    }
+
+    /// The same file in a newer list, even when its link was replaced outright, as debrid links are.
+    /// It is then known by its filename, or else its full description, and must be the only match.
+    public static func sameFile(as old: StreamSource, in sources: [StreamSource]) -> StreamSource? {
+        if let match = refreshedMatch(for: old, in: sources) { return match }
+        let filename = old.behaviorHints?.filename, details = old.description ?? old.title
+        guard filename?.isEmpty == false || details?.isEmpty == false else { return nil }
+        let matches = sources.filter {
+            $0.name == old.name && $0.fileIdx == old.fileIdx
+                && ($0.url != nil) == (old.url != nil) && ($0.nzbUrl != nil) == (old.nzbUrl != nil)
+                && $0.behaviorHints?.filename == filename
+                && $0.behaviorHints?.videoSize == old.behaviorHints?.videoSize
+                && (filename?.isEmpty == false || ($0.description ?? $0.title) == details)
+        }
         return matches.count == 1 ? matches.first : nil
     }
 

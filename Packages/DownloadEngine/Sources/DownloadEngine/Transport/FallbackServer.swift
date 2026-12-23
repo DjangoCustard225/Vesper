@@ -7,7 +7,8 @@ actor FallbackServer {
     private let rateLimiter: RateLimiter?
     private var waiters: [(UUID, CheckedContinuation<Void, Error>)] = []
     init(_ config: ServerConfig, rateLimiter: RateLimiter?) {
-        self.config = config; self.rateLimiter = rateLimiter
+        self.config = config
+        self.rateLimiter = rateLimiter
     }
 
     func article(_ messageID: String) async throws -> [Data] {
@@ -27,7 +28,10 @@ actor FallbackServer {
         }
         try Task.checkCancellation()
         let connection = NNTPConnection(config: config, rateLimiter: rateLimiter)
-        do { try await connection.open() } catch { await connection.close(); throw error }
+        do { try await connection.open() } catch {
+            await connection.close()
+            throw error
+        }
 
         do {
             let result = try await withTaskCancellationHandler {
@@ -46,12 +50,15 @@ actor FallbackServer {
             }
             await connection.close()
             return result
-        } catch { await connection.close(); throw error }
+        } catch {
+            await connection.close()
+            throw error
+        }
     }
+
     private func cancel(_ id: UUID) {
         if let index = waiters.firstIndex(where: { $0.0 == id }) {
             waiters.remove(at: index).1.resume(throwing: CancellationError())
         }
     }
-
 }

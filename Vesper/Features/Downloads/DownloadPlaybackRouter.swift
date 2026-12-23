@@ -9,6 +9,8 @@ import VesperCore
     var online: (() -> Void)?
     private var playing: UUID?
     private var pendingNext: Episode?
+    /// The next episode was chosen, so closing the player isn't the end of watching.
+    var goesOn: Bool { pendingNext != nil }
     private var operation: Task<Void, Never>?
     private var choosing = false
 
@@ -17,10 +19,14 @@ import VesperCore
         online: (() -> Void)? = nil
     ) {
         guard request == nil, !choosing else { return }
-        choosing = true; self.online = online
+        choosing = true
+        self.online = online
         operation = Task {
             await store.downloads.ready()
-            guard !Task.isCancelled else { choosing = false; return }
+            guard !Task.isCancelled else {
+                choosing = false
+                return
+            }
             let candidates = store.downloads.candidates(media: media, video: video)
             choosing = false
             if candidates.isEmpty {
@@ -32,19 +38,23 @@ import VesperCore
             }
         }
     }
+
     func play(_ record: DownloadRecord, store: AppStore, knownEpisodes: [Episode] = []) {
         guard !choosing, request == nil else { return }
         guard store.downloads.acquire(record.id) else {
-            failure = DownloadFailure.missing.localizedDescription; return
+            failure = DownloadFailure.missing.localizedDescription
+            return
         }
         choosing = true
         operation = Task { [self] in
             guard let url = await store.downloads.validatedURL(record), !Task.isCancelled else {
-                store.downloads.unprotect([record.id]); choosing = false
+                store.downloads.unprotect([record.id])
+                choosing = false
                 if !Task.isCancelled { failure = DownloadFailure.missing.localizedDescription }
                 return
             }
-            choosing = false; playing = record.id
+            choosing = false
+            playing = record.id
             let media = record.media
             nextMedia = media
             let historyID = record.episode?.watchHistoryID(for: media) ?? record.videoID
@@ -66,12 +76,17 @@ import VesperCore
                     return DownloadPlayback.next(
                         after: current, known: known, downloaded: saved, media: media,
                         isWatched: { store.isWatched(media, episode: $0) })
-                }, onNextEpisode: { [weak self] in self?.pendingNext = $0 }, introSkippingEnabled: { false })
+                }, onNextEpisode: { [weak self] in self?.pendingNext = $0 },
+                loadSegments: {
+                    try await store.playbackSegments(for: media, video: video, knownEpisodes: knownEpisodes)
+                }, introSkippingEnabled: { store.showSkipIntro })
         }
     }
+
     func dismissed(store: AppStore) {
         online = nil
-        if let playing { store.downloads.unprotect([playing]) }; playing = nil
+        if let playing { store.downloads.unprotect([playing]) }
+        playing = nil
         if let next = pendingNext {
             pendingNext = nil
             if let media = nextMedia {
@@ -81,7 +96,8 @@ import VesperCore
     }
     private var nextMedia: MediaItem?
     func cancel() {
-        operation?.cancel(); operation = nil
+        operation?.cancel()
+        operation = nil
         online = nil
         if request == nil { versions = [] }
     }
@@ -91,11 +107,17 @@ struct DownloadPlaybackPresentation: ViewModifier {
     @Environment(AppStore.self) private var store
     @Bindable var router: DownloadPlaybackRouter
     var knownEpisodes: [Episode] = []
+    var onDismiss: () -> Void = {}
     func body(content: Content) -> some View {
         content.background {
             BuiltInPlayerPresentation(
                 request: $router.request, gesturePreferences: store.playerGestures,
-                players: [.aether], onDismiss: { router.dismissed(store: store) }
+                players: [.aether],
+                onDismiss: {
+                    let ended = !router.goesOn
+                    router.dismissed(store: store)
+                    if ended { onDismiss() }
+                }
             ) { _ in }
         }
         .confirmationDialog(
@@ -106,27 +128,40 @@ struct DownloadPlaybackPresentation: ViewModifier {
             ForEach(router.versions) { record in
                 Button(
                     (record.source.behaviorHints?.filename ?? record.source.name ?? "Downloaded file") + " · "
-                        + ByteCountFormatter.string(fromByteCount: record.receivedBytes, countStyle: .file)
+                        + record.receivedBytes.formatted(.byteCount(style: .file))
                 ) {
-                    router.versions = []; router.play(record, store: store, knownEpisodes: knownEpisodes)
+                    router.versions = []
+                    router.play(record, store: store, knownEpisodes: knownEpisodes)
                 }
             }
         }
         .alert(
             "Download unavailable",
-            isPresented: Binding(get: { router.failure != nil }, set: { if !$0 { router.failure = nil } })
+            isPresented: Binding(
+                get: { router.failure != nil && router.online != nil },
+                set: { if !$0 { router.failure = nil } })
         ) {
             if let online = router.online { Button("Choose Online Source", action: online) }
             Button("Cancel", role: .cancel) { router.failure = nil }
         } message: {
             Text(router.failure ?? "")
         }
+        // With no other source to offer there is nothing to ask.
+        .noticePill(
+            "Download Unavailable",
+            error: Binding(
+                get: { router.online == nil ? router.failure : nil }, set: { router.failure = $0 })
+        )
         .onDisappear { router.cancel() }
     }
 }
 
 extension View {
-    func downloadedPlayback(_ router: DownloadPlaybackRouter, knownEpisodes: [Episode] = []) -> some View {
-        modifier(DownloadPlaybackPresentation(router: router, knownEpisodes: knownEpisodes))
+    /// `onDismiss` runs when the player closes for good, not on the way to the next episode.
+    func downloadedPlayback(
+        _ router: DownloadPlaybackRouter, knownEpisodes: [Episode] = [], onDismiss: @escaping () -> Void = {}
+    ) -> some View {
+        modifier(
+            DownloadPlaybackPresentation(router: router, knownEpisodes: knownEpisodes, onDismiss: onDismiss))
     }
 }

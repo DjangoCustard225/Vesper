@@ -1,4 +1,3 @@
-import Foundation
 import MediaPlayer
 import UIKit
 import VesperCore
@@ -43,8 +42,8 @@ final class SystemNowPlaying {
                     ), !Task.isCancelled, let self, !self.invalidated
                 else { return }
                 let prepared = NowPlayingArtworkImage(image)
-                self.info[MPMediaItemPropertyArtwork] = MPMediaItemArtwork(boundsSize: image.size) { _ in
-                    prepared.image
+                self.info[MPMediaItemPropertyArtwork] = MPMediaItemArtwork(boundsSize: image.size) {
+                    @Sendable _ in prepared.image
                 }
                 self.publishIdentity()
             }
@@ -140,7 +139,7 @@ final class SystemNowPlaying {
         _ remote: MPRemoteCommand, decode: @escaping @Sendable (MPRemoteCommandEvent) -> Command?
     ) {
         let binding = bindingID
-        let target = remote.addTarget { [weak self] event in
+        let target = remote.addTarget { @Sendable [weak self] event in
             guard let self, let command = decode(event) else { return .commandFailed }
             Task { @MainActor [weak self] in
                 guard let self, self.bindingID == binding, !self.invalidated,
@@ -173,7 +172,7 @@ final class SystemNowPlaying {
 
     private func unbind() {
         bindingID = UUID()
-        targets.forEach { $0.0.removeTarget($0.1) }
+        for (command, target) in targets { command.removeTarget(target) }
         targets = []
         if let session {
             session.automaticallyPublishesNowPlayingInfo = false
@@ -199,7 +198,8 @@ final class SystemNowPlaying {
     }
 }
 
-/// The pipeline prepares pixels before publication; MediaPlayer may request them off the main actor.
+/// The pipeline prepares pixels before publication; MediaPlayer requests them off the main actor,
+/// so the handler that returns this must be `@Sendable`, or it is tied to the main actor and crashes.
 private final class NowPlayingArtworkImage: @unchecked Sendable {
     let image: UIImage
     init(_ image: UIImage) { self.image = image }

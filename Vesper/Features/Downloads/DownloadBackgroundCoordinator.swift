@@ -53,21 +53,27 @@ struct DownloadBackgroundItem {
             return
         }
         let identifier = "app.vesper.downloads.continued." + UUID().uuidString
-        self.identifier = identifier; self.items = items
-        members = Set(items.filter(\.runnable).map(\.id)); finishingUnits = [:]; currentID = nil
+        self.identifier = identifier
+        self.items = items
+        members = Set(items.filter(\.runnable).map(\.id))
+        finishingUnits = [:]
+        currentID = nil
         status = "Waiting for background download permission"
         submission = Task { [weak self] in
             guard let self, self.identifier == identifier, !Task.isCancelled else { return }
             do {
                 try await self.scheduler.submit(identifier: identifier) { [weak self] task in
                     guard let self, self.identifier == identifier else {
-                        task.complete(success: false); return
+                        task.complete(success: false)
+                        return
                     }
                     if let current = self.systemTask {
                         if current !== task { task.complete(success: false) }
                         return
                     }
-                    self.systemTask = task; self.isGranted = true; self.status = nil
+                    self.systemTask = task
+                    self.isGranted = true
+                    self.status = nil
                     task.expirationHandler = { [weak self] in
                         Task { @MainActor in self?.expired(identifier) }
                     }
@@ -106,16 +112,16 @@ struct DownloadBackgroundItem {
             ?? (current?.phase == .preparing ? "Preparing…" : "Downloading")
         var details: [String] = []
         if let current {
-            let written = ByteCountFormatter.string(fromByteCount: max(0, current.bytes), countStyle: .file)
+            let written = max(0, current.bytes).formatted(.byteCount(style: .file))
             if let total = current.total, total > 0 {
                 details.append(
-                    written + " of " + ByteCountFormatter.string(fromByteCount: total, countStyle: .file))
+                    written + " of " + total.formatted(.byteCount(style: .file)))
             } else if current.bytes > 0 {
                 details.append(written)
             }
             if current.phase == .downloading, current.work == nil, current.speed.isFinite, current.speed > 0 {
                 let speed = Int64(min(current.speed, Double(Int64.max / 2)))
-                details.append(ByteCountFormatter.string(fromByteCount: speed, countStyle: .file) + "/s")
+                details.append(speed.formatted(.byteCount(style: .file)) + "/s")
             } else {
                 details.append(stage)
             }
@@ -137,10 +143,15 @@ struct DownloadBackgroundItem {
 
     private func expired(_ identifier: String) {
         guard self.identifier == identifier, let task = systemTask else { return }
-        self.identifier = nil; systemTask = nil; isGranted = false
-        submission?.cancel(); submission = nil
+        self.identifier = nil
+        systemTask = nil
+        isGranted = false
+        submission?.cancel()
+        submission = nil
         scheduler.cancel(identifier: identifier)
-        members = []; finishingUnits = [:]; currentID = nil
+        members = []
+        finishingUnits = [:]
+        currentID = nil
         status = "Downloads paused. Resume to continue."
         Task { [onStop] in
             await onStop?()
@@ -151,15 +162,22 @@ struct DownloadBackgroundItem {
 
     private func finish(success: Bool) {
         guard let identifier else { return }
-        self.identifier = nil; isGranted = false
-        submission?.cancel(); submission = nil
+        self.identifier = nil
+        isGranted = false
+        submission?.cancel()
+        submission = nil
         scheduler.cancel(identifier: identifier)
-        let task = systemTask; systemTask = nil
+        let task = systemTask
+        systemTask = nil
         if success, let task {
             task.progress.totalUnitCount = max(1, task.progress.totalUnitCount)
             task.progress.completedUnitCount = task.progress.totalUnitCount
         }
-        task?.expirationHandler = nil; task?.complete(success: success)
-        members = []; finishingUnits = [:]; currentID = nil; status = nil
+        task?.expirationHandler = nil
+        task?.complete(success: success)
+        members = []
+        finishingUnits = [:]
+        currentID = nil
+        status = nil
     }
 }

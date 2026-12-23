@@ -1,15 +1,8 @@
 import Foundation
+
 #if canImport(FoundationNetworking)
 import FoundationNetworking
 #endif
-
-final class TMDBRedirectGuard: NSObject, URLSessionTaskDelegate, Sendable {
-    // Never forward an API key or Authorization header through a redirect.
-    func urlSession(
-        _ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
-        newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void
-    ) { completionHandler(nil) }
-}
 
 public actor TMDBClient {
     private let session: URLSession
@@ -30,23 +23,16 @@ public actor TMDBClient {
         session: URLSession? = nil, cache: ResponseCache? = nil, retryPolicy: RetryPolicy = .tmdb
     ) {
         ownsSession = session == nil
-        if let session {
-            self.session = session
-        } else {
-            let config = URLSessionConfiguration.ephemeral
-            config.urlCache = nil
-            config.httpCookieStorage = nil
-            config.timeoutIntervalForRequest = 15
-            config.timeoutIntervalForResource = 25
-            config.httpMaximumConnectionsPerHost = 4
-            self.session = URLSession(
-                configuration: config, delegate: TMDBRedirectGuard(), delegateQueue: nil)
-        }
+        self.session =
+            session ?? .service(requestTimeout: 15, resourceTimeout: 25, connectionsPerHost: 4)
         diskCache = cache
         transport = HTTPTransport(session: self.session, policy: retryPolicy)
     }
 
     deinit { if ownsSession { session.invalidateAndCancel() } }
+
+    /// Sends the next requests over new connections.
+    public func renewConnections() async { await session.renewConnections() }
 
     // MARK: - Request construction and transport
 
@@ -428,6 +414,25 @@ extension TMDBClient {
             ], credential: input)
     }
 
+    /// Movies and series people are looking at today.
+    public func trending(credential input: String) async throws -> TMDBPage {
+        try await listing(path: ["trending", "all", "day"], type: nil, page: 1, credential: input)
+    }
+
+    /// The most popular titles in one of TMDB's genres. `type` is "movie" or "tv".
+    public func titles(inGenre genre: Int, type: String, page: Int = 1, credential input: String) async throws
+        -> TMDBPage
+    {
+        guard genre > 0, type == "movie" || type == "tv" else { throw TMDBError.invalidResponse }
+        return try await listing(
+            path: ["discover", type], type: type, page: page,
+            query: [
+                URLQueryItem(name: "with_genres", value: String(genre)),
+                URLQueryItem(name: "sort_by", value: "popularity.desc"),
+                URLQueryItem(name: "include_adult", value: "false"),
+            ], credential: input)
+    }
+
     public func recommendations(tmdbID: Int, mediaType: String, page: Int = 1, credential input: String)
         async throws -> TMDBPage
     {
@@ -456,8 +461,8 @@ extension TMDBClient {
                 URLQueryItem(name: "language", value: "en-US"),
             ]
         let cacheKey = try Self.urlKey(Self.request(path: path, query: parameters, credential: credential))
-        // Search keeps only the short-lived memory cache used in 0.1. Persisted
-        // result pages must not replace a fresh query after an app update/restart.
+        // Search keeps only the short-lived memory cache, so saved result pages never replace a fresh
+        // query after an app update or restart.
         let listingDiskCache = path.first == "search" ? nil : diskCache
         if !refresh, let value = listingCache.value(for: cacheKey) { return value }
         let diskKey = try MetadataCacheKey.listing(

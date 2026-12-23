@@ -1,5 +1,5 @@
-import Foundation
 import DownloadEngine
+import Foundation
 import PAR2Kit
 import UsenetEngine
 import VesperCore
@@ -10,11 +10,9 @@ struct UsenetDownloadResult: Sendable {
 }
 
 enum UsenetDownloadError: LocalizedError {
-    case episodeSelection, videoSelection([String]), passwordRequired, damaged, engine(String)
+    case videoSelection([String]), passwordRequired, damaged, engine(String)
     var errorDescription: String? {
         switch self {
-        case .episodeSelection:
-            "The requested episode could not be identified in this release. Choose a video file."
         case .videoSelection: "Choose the video to save from this release."
         case .passwordRequired: "Enter the archive password to finish this download."
         case .damaged:
@@ -30,21 +28,25 @@ enum UsenetDownloadError: LocalizedError {
         var passwords: [String] = []
         var filenames: [String: String] = [:]
     }
-    static var jobs: URL { DownloadFiles.root.appendingPathComponent("UsenetJobs", isDirectory: true) }
-    static func directory(_ id: UUID) -> URL { jobs.appendingPathComponent(id.uuidString, isDirectory: true) }
+    static var jobs: URL { DownloadFiles.root.appending(path: "UsenetJobs", directoryHint: .isDirectory) }
+    static func directory(_ id: UUID) -> URL {
+        jobs.appending(path: id.uuidString, directoryHint: .isDirectory)
+    }
 
     static func run(
         record: DownloadRecord, source: StreamSource, key: DownloadTaskKey,
         begin: @escaping @MainActor (Int64) async throws -> Void,
-        progress: @escaping @MainActor @Sendable (Int64, Int64, Int) -> Void,
+        progress: @escaping @MainActor @Sendable (Int64, Int64) -> Void,
         stage: @escaping @MainActor @Sendable (DownloadWorkProgress) async throws -> Void,
         finishing: @escaping @MainActor @Sendable (DownloadWorkProgress) -> Void
     ) async throws -> UsenetDownloadResult {
-        let root = directory(record.id), payload = root.appendingPathComponent("Payload", isDirectory: true)
+        let root = directory(record.id),
+            payload = root.appending(path: "Payload", directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: payload, withIntermediateDirectories: true)
-        try DownloadFiles.protect(root); try DownloadFiles.protect(payload)
-        let manifestURL = root.appendingPathComponent("manifest.nzb")
-        let stateURL = root.appendingPathComponent("state.json")
+        try DownloadFiles.protect(root)
+        try DownloadFiles.protect(payload)
+        let manifestURL = root.appending(path: "manifest.nzb")
+        let stateURL = root.appending(path: "state.json")
         var state = (try? JSONDecoder().decode(State.self, from: Data(contentsOf: stateURL))) ?? State()
         let data: Data
         if FileManager.default.fileExists(atPath: manifestURL.path) {
@@ -91,7 +93,7 @@ enum UsenetDownloadError: LocalizedError {
         let files = selectedFiles.map { file in
             let id = "f\(file.id)"
             return FileSpec(
-                id: id, filename: state.filenames[id] ?? file.name, groups: [],
+                id: id, filename: state.filenames[id] ?? file.name,
                 segments: file.segments.map {
                     SegmentSpec(
                         id: id + ":" + String($0.number), messageID: $0.messageID,
@@ -113,7 +115,7 @@ enum UsenetDownloadError: LocalizedError {
                 job: job, server: config(provider), fallbackServers: providers.dropFirst().map(config))
             for await event in events {
                 switch event {
-                case .progress(let bytes, _, let connections): progress(Int64(bytes), total, connections)
+                case .progress(let bytes, _, _): progress(Int64(bytes), total)
                 case .fileCompleted(let id, let url, _):
                     if !url.hasDirectoryPath {
                         state.filenames[id] = url.lastPathComponent
@@ -165,7 +167,7 @@ enum UsenetDownloadError: LocalizedError {
         let staged = DownloadFiles.stagingURL(key)
         try FileManager.default.createDirectory(at: DownloadFiles.incoming, withIntermediateDirectories: true)
         try? FileManager.default.removeItem(at: staged)
-        let partial = root.appendingPathComponent("saving.partial")
+        let partial = root.appending(path: "saving.partial")
         let copy = Task.detached { try Self.copy(selected, to: partial, reporting: reporting) }
         try await withTaskCancellationHandler {
             try await copy.value
@@ -197,7 +199,7 @@ enum UsenetDownloadError: LocalizedError {
         if !parFiles.isEmpty {
             let job = PAR2Job(par2URLs: parFiles, directory: payload)
             let renames = job.restoreNames()
-            let checkpointURL = payload.appendingPathComponent("checkpoint.json")
+            let checkpointURL = payload.appending(path: "checkpoint.json")
             var checkpoint = try? JSONDecoder().decode(Checkpoint.self, from: Data(contentsOf: checkpointURL))
             if !renames.isEmpty, var saved = checkpoint {
                 let names = Dictionary(renames.map { ($0.from, $0.to) }, uniquingKeysWith: { _, new in new })
@@ -249,7 +251,7 @@ enum UsenetDownloadError: LocalizedError {
             throw UsenetDownloadError.damaged
         }
         try Task.checkCancellation()
-        let extracted = root.appendingPathComponent("Extracted", isDirectory: true)
+        let extracted = root.appending(path: "Extracted", directoryHint: .isDirectory)
         if !UsenetArchiveExtractor.firstVolumeArchives(in: payload).isEmpty {
             try await stage(DownloadWorkProgress(.extracting))
             var unlocked = false
@@ -293,7 +295,10 @@ enum UsenetDownloadError: LocalizedError {
         }
         let input = try FileHandle(forReadingFrom: source)
         let output: FileHandle
-        do { output = try FileHandle(forWritingTo: destination) } catch { try? input.close(); throw error }
+        do { output = try FileHandle(forWritingTo: destination) } catch {
+            try? input.close()
+            throw error
+        }
         let total = DownloadFiles.size(source)
         var written: Int64 = 0
         do {
@@ -305,10 +310,13 @@ enum UsenetDownloadError: LocalizedError {
                 reporting.update(
                     DownloadWorkProgress(.saving, fraction: Double(written) / Double(max(1, total))))
             }
-            try output.synchronize(); try output.close(); try input.close()
+            try output.synchronize()
+            try output.close()
+            try input.close()
             guard written == total else { throw DownloadFailure.incomplete }
         } catch {
-            try? input.close(); try? output.close()
+            try? input.close()
+            try? output.close()
             try? FileManager.default.removeItem(at: destination)
             if DownloadPolicy.isOutOfSpace(error) { throw DownloadFailure.storage }
             throw error

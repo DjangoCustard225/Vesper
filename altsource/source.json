@@ -56,11 +56,11 @@
           "height": 2556
         }
       ],
-      "version": "0.6",
-      "versionDate": "2026-12-18",
-      "versionDescription": "• iPad support, including landscape.\n• AirPlay and external display support.\n• fanart.tv is now the primary source for posters.\n• New setup flow.\n• Export and import your library, add-ons and API keys from Settings → Data.\n• Trakt and Simkl now show \"Sign in again\" when your login is no longer valid, and sign-in is more reliable.\n• Try again in the player now resumes where playback stopped.\n• Folder sync has been removed. Use Export Backup and Import Backup instead.\n• Updated playback engine and decoders.\n• Various UI refinements and reliability improvements.",
+      "version": "0.7",
+      "versionDate": "2026-12-23",
+      "versionDescription": "New\n• No TMDB key needed. One is now built in, and you can still use your own.\n• Search has its own page, with trending titles and genres to browse.\n• Set your preferred audio and subtitle languages.\n• Resuming a video uses the same source as last time.\n• Picture in picture and volume controls in the player. Tap the middle of the screen to pause.\n\nImproved\n• Settings, setup and downloads are simpler and easier to use.\n• Returning to the app, downloads, and Trakt and SIMKL sync are more reliable.\n\nChanged\n• fanart.tv has been removed. Posters now come from TMDB.\n• The AirPlay button has been removed from the player. Use Control Center instead.",
       "downloadURL": "https://github.com/DjangoCustard225/Vesper/releases/latest/download/Vesper.ipa",
-      "size": 17891615,
+      "size": 18092871,
       "minOSVersion": "27.0",
       "appPermissions": {
         "entitlements": [

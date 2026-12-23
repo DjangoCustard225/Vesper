@@ -12,6 +12,7 @@
 //
 
 import Foundation
+import UsenetWire
 
 actor FileAssembler {
     private let directory: URL
@@ -42,8 +43,8 @@ actor FileAssembler {
     func prepare(fileID: String, filename: String, totalBytes: Int, decodedSize: Int? = nil) throws -> Bool {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         let finalName = Self.sanitized(filename)
-        let finalURL = directory.appendingPathComponent(finalName)
-        let partURL = directory.appendingPathComponent(Self.sanitized(fileID) + ".part")
+        let finalURL = directory.appending(path: finalName)
+        let partURL = directory.appending(path: Self.sanitized(fileID) + ".part")
 
         // Already finalized on a prior run: keep hands off it.
         if !FileManager.default.fileExists(atPath: partURL.path),
@@ -106,7 +107,10 @@ actor FileAssembler {
         guard data.count <= limit - start else { throw YEncError.emptyBody }
         let writable = data.count
         guard writable > 0 else {
-            if let s = declaredFileSize, s > 0 { state.declaredSize = s; states[fileID] = state }
+            if let s = declaredFileSize, s > 0 {
+                state.declaredSize = s
+                states[fileID] = state
+            }
             return
         }
 
@@ -128,7 +132,7 @@ actor FileAssembler {
         guard let state = states[fileID] else { return nil }
 
         if state.alreadyComplete {
-            return directory.appendingPathComponent(state.finalName)
+            return directory.appending(path: state.finalName)
         }
 
         closeHandle(fileID)
@@ -193,7 +197,7 @@ actor FileAssembler {
 
     /// If two files sanitize to the same display name, keep both by suffixing " (2)", " (3)"…
     private func uniqueFinalURL(for name: String, excluding partURL: URL) -> URL {
-        let base = directory.appendingPathComponent(name)
+        let base = directory.appending(path: name)
         if !FileManager.default.fileExists(atPath: base.path) { return base }
         let ns = name as NSString
         let stem = ns.deletingPathExtension
@@ -201,7 +205,7 @@ actor FileAssembler {
         var n = 2
         while n < 1000 {
             let candidate = ext.isEmpty ? "\(stem) (\(n))" : "\(stem) (\(n)).\(ext)"
-            let url = directory.appendingPathComponent(candidate)
+            let url = directory.appending(path: candidate)
             if !FileManager.default.fileExists(atPath: url.path) { return url }
             n += 1
         }

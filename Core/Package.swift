@@ -2,9 +2,8 @@
 import PackageDescription
 
 let package = Package(
-    name: "VesperCore", platforms: [.iOS("27.0"), .macOS(.v14)],
+    name: "VesperCore", platforms: [.iOS("27.0"), .macOS(.v15)],
     products: [.library(name: "VesperCore", targets: ["VesperCore"])],
     targets: [
-        .target(name: "VesperCore", swiftSettings: [.enableUpcomingFeature("StrictConcurrency")]),
-    ],
-    swiftLanguageModes: [.v5])
+        .target(name: "VesperCore"),
+    ])

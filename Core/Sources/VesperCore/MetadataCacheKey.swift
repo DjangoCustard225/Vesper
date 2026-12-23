@@ -34,14 +34,6 @@ public enum MetadataCacheKey {
         try listing(credential: credential, path: catalog.path, page: page)
     }
 
-    public static func search(_ term: String, page: Int, credential: String) throws -> String {
-        try listing(
-            credential: credential, path: ["search", "multi"], page: page,
-            query: [
-                URLQueryItem(name: "query", value: term), URLQueryItem(name: "include_adult", value: "false"),
-            ])
-    }
-
     public static func recommendations(id: Int, type: String, page: Int = 1, credential: String) throws
         -> String
     {

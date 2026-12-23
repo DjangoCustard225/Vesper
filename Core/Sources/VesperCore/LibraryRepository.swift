@@ -27,6 +27,7 @@ public struct LibraryRepository: Sendable {
         let version: Int
         let library: LibraryState
     }
+
     private struct Header: Decodable {
         let format: String
         let version: Int
@@ -46,22 +47,27 @@ public struct LibraryRepository: Sendable {
     }
 
     private func read(_ url: URL) throws -> Data {
-        do { return try PersistenceIO.read(url, maximumBytes: 8 * 1024 * 1024) } catch PersistenceIO.ReadError
-            .tooLarge
-        { throw LibraryError.tooLarge }
+        do {
+            return try PersistenceIO.read(url, maximumBytes: 8 * 1024 * 1024)
+        } catch PersistenceIO.ReadError.tooLarge {
+            throw LibraryError.tooLarge
+        }
     }
 
     public static func decode(_ data: Data) throws -> LibraryState {
         guard data.count <= 8 * 1024 * 1024 else { throw LibraryError.tooLarge }
         let decoder = JSONDecoder()
         let state: LibraryState
-        if let header = try? decoder.decode(Header.self, from: data) {
+        let envelope = try? decoder.decode(Envelope.self, from: data)
+        // Reading the header alone goes through the whole file again, so it's done only when the rest
+        // didn't decode, to tell a newer version's file from a damaged one.
+        if let header = envelope.map({ Header(format: $0.format, version: $0.version) })
+            ?? (try? decoder.decode(Header.self, from: data))
+        {
             guard header.format == "vesper.library" else { throw LibraryError.invalidBackup }
             guard (1...2).contains(header.version) else { throw LibraryError.unsupportedVersion }
         }
-        if let envelope = try? decoder.decode(Envelope.self, from: data) {
-            guard envelope.format == "vesper.library" else { throw LibraryError.invalidBackup }
-            guard (1...2).contains(envelope.version) else { throw LibraryError.unsupportedVersion }
+        if let envelope {
             state = envelope.library
         } else if let legacy = try? decoder.decode(LibraryState.self, from: data) {
             state = legacy
@@ -122,21 +128,17 @@ public struct LibraryRepository: Sendable {
                 at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
             if FileManager.default.fileExists(atPath: url.path) {
                 // Failure to read the current file is not permission to overwrite it.
+                let preserved = url.deletingLastPathComponent().appending(
+                    path: "library-corrupt-\(UUID().uuidString).json")
                 do {
                     let old = try read(url)
                     do {
                         _ = try Self.decode(old)
                         try write(old, backupURL)
-                    } catch LibraryError
-                        .unsupportedVersion
-                    { throw LibraryError.unsupportedVersion } catch LibraryError.invalidBackup {
-                        let preserved = url.deletingLastPathComponent().appendingPathComponent(
-                            "library-corrupt-\(UUID().uuidString).json")
+                    } catch LibraryError.invalidBackup {
                         try write(old, preserved)
                     }
                 } catch LibraryError.tooLarge {
-                    let preserved = url.deletingLastPathComponent().appendingPathComponent(
-                        "library-corrupt-\(UUID().uuidString).json")
                     try FileManager.default.copyItem(at: url, to: preserved)
                 }
             }

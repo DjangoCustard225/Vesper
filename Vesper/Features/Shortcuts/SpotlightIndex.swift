@@ -5,6 +5,9 @@ import VesperCore
 /// Puts library and Continue Watching titles in Spotlight. The index stays on this device.
 @MainActor enum SpotlightIndex {
     private static let domain = "app.vesper.titles"
+    /// Says what the index holds, so a launch with the same titles leaves it alone. Like the index, it
+    /// isn't in device backups, so a restored device fills the index again.
+    private static let record = URL.cachesDirectory.appending(path: "spotlight-indexed")
 
     /// Changes whenever the indexed titles might have changed.
     static func revision(_ store: AppStore) -> String {
@@ -26,6 +29,11 @@ import VesperCore
         let titles = (store.continueWatching.map(\.media) + store.library.items).filter {
             seen.insert($0.key).inserted
         }
+        let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? ""
+        let contents = ResponseCache.fingerprint(
+            titles.reduce(into: build) { $0 += "\n\($1.key)|\($1.name)|\($1.releaseInfo ?? "")" })
+        guard (try? String(contentsOf: record, encoding: .utf8)) != contents else { return }
+        try? FileManager.default.removeItem(at: record)
         let items = titles.map { title in
             let attributes = CSSearchableItemAttributeSet(contentType: .movie)
             attributes.title = title.name
@@ -35,8 +43,14 @@ import VesperCore
                 uniqueIdentifier: title.key, domainIdentifier: domain, attributeSet: attributes)
         }
         let index = CSSearchableIndex.default()
-        try? await index.deleteSearchableItems(withDomainIdentifiers: [domain])
-        guard !items.isEmpty, !Task.isCancelled else { return }
-        try? await index.indexSearchableItems(items)
+        do {
+            try await index.deleteSearchableItems(withDomainIdentifiers: [domain])
+            guard !Task.isCancelled else { return }
+            if !items.isEmpty { try await index.indexSearchableItems(items) }
+            guard !Task.isCancelled else { return }
+            try contents.write(to: record, atomically: true, encoding: .utf8)
+        } catch {
+            // Tried again at the next change or launch.
+        }
     }
 }

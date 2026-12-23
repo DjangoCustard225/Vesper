@@ -19,7 +19,7 @@ public struct HTTPByteRange: Sendable, Equatable {
         if parts[1].isEmpty {
             end = size - 1
         } else {
-            guard let value = Int64(parts[1]), value >= start else { throw UsenetError.invalidRange };
+            guard let value = Int64(parts[1]), value >= start else { throw UsenetError.invalidRange }
             end = min(value, size - 1)
         }
         return HTTPByteRange(start: start, end: end)
@@ -39,13 +39,15 @@ struct LocalHTTPRequest {
         guard first.count == 3, first[2] == "HTTP/1.1" || first[2] == "HTTP/1.0",
             ["GET", "HEAD"].contains(String(first[0]))
         else { throw UsenetError.invalidRange }
-        method = String(first[0]); path = String(first[1])
+        method = String(first[0])
+        path = String(first[1])
         var result: [String: String] = [:]
         for line in lines.dropFirst() where !line.isEmpty {
             guard let colon = line.firstIndex(of: ":") else { throw UsenetError.invalidRange }
             let name = line[..<colon].lowercased(),
                 value = line[line.index(after: colon)...].trimmingCharacters(in: .whitespaces)
-            guard result[name] == nil else { throw UsenetError.invalidRange }; result[name] = value
+            guard result[name] == nil else { throw UsenetError.invalidRange }
+            result[name] = value
         }
         headers = result
     }

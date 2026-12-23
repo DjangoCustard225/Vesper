@@ -12,7 +12,6 @@ struct MediaContextMenu: ViewModifier {
         content.titlePreview(cornerRadius: Design.posterCornerRadius) {
             TitlePreviewContent(
                 artwork: nonEmpty(item.poster) ?? nonEmpty(item.background),
-                fallbackArtwork: ArtworkFallback.poster(for: item),
                 artworkAspect: nonEmpty(item.poster) == nil ? 16 / 9 : 2 / 3, title: item.name,
                 details: Self.facts(item))
         } actions: {
@@ -53,15 +52,10 @@ struct MediaMenuActions: View {
     static func actions(for item: MediaItem, store: AppStore) -> [TitlePreviewAction] {
         var actions: [TitlePreviewAction] = []
         if WatchProgress.supports(item) {
-            let watched = store.isWatched(item)
             actions.append(
-                TitlePreviewAction(
-                    title: watched ? "Mark as Unwatched" : "Mark as Watched",
-                    systemImage: watched ? "circle" : "checkmark.circle"
-                ) {
-                    Haptics.play(watched ? .light : .success)
+                .toggleWatched(store.isWatched(item)) { watched in
                     AppTips.usedTitleOptions()
-                    store.setWatched(!watched, for: item)
+                    store.setWatched(watched, for: item)
                 })
         }
         let saved = store.contains(item)
@@ -74,5 +68,19 @@ struct MediaMenuActions: View {
                 store.toggleLibrary(item)
             })
         return actions
+    }
+}
+
+extension TitlePreviewAction {
+    @MainActor static func toggleWatched(
+        _ watched: Bool, set: @escaping @MainActor (Bool) -> Void
+    ) -> TitlePreviewAction {
+        TitlePreviewAction(
+            title: watched ? "Mark as Unwatched" : "Mark as Watched",
+            systemImage: watched ? "circle" : "checkmark.circle"
+        ) {
+            Haptics.play(watched ? .light : .success)
+            set(!watched)
+        }
     }
 }

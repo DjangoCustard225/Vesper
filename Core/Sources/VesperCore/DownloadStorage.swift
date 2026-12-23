@@ -15,12 +15,14 @@ public actor DownloadStorage {
     private let fm = FileManager.default
     public init(root: URL, repository: DownloadRepository? = nil) {
         self.root = root
-        self.repository = repository ?? DownloadRepository(url: root.appendingPathComponent("index.json"))
+        self.repository = repository ?? DownloadRepository(url: root.appending(path: "index.json"))
     }
-    private func folder(_ name: String) -> URL { root.appendingPathComponent(name, isDirectory: true) }
+
+    private func folder(_ name: String) -> URL { root.appending(path: name, directoryHint: .isDirectory) }
     private func path(_ folder: String, _ name: String) -> URL {
-        self.folder(folder).appendingPathComponent(name)
+        self.folder(folder).appending(path: name)
     }
+
     public func load() throws -> DownloadLibrary {
         for name in ["Media", "Artwork", "Incoming", "Trash", "Exports"] {
             let url = folder(name)
@@ -30,6 +32,7 @@ public actor DownloadStorage {
         try protect(root)
         return try repository.load()
     }
+
     public func save(_ library: DownloadLibrary) throws { try repository.save(library) }
     public func stagedReceipt(_ key: DownloadTaskKey) -> DownloadReceipt? {
         let url = path("Incoming", key.id.uuidString + "-" + key.attempt.uuidString)
@@ -37,6 +40,7 @@ public actor DownloadStorage {
         // The delegate stages files only after validating their HTTP response and full size.
         return DownloadReceipt(location: url, status: 200, mime: nil, total: size(url))
     }
+
     private func protect(_ url: URL) throws {
         #if os(iOS)
         try fm.setAttributes(
@@ -44,6 +48,7 @@ public actor DownloadStorage {
         #endif
         try PersistenceIO.excludeFromBackup(url)
     }
+
     public func diskState() -> DownloadDiskState {
         var state = DownloadDiskState()
         for name in ["Media", "Artwork", "Incoming"] {
@@ -70,6 +75,7 @@ public actor DownloadStorage {
         }
         return state
     }
+
     public func availableBytes() -> Int64 {
         #if os(iOS) || os(macOS)
         if let values = try? root.resourceValues(forKeys: [
@@ -84,6 +90,7 @@ public actor DownloadStorage {
         return ((try? fm.attributesOfFileSystem(forPath: root.path)[.systemFreeSize]) as? NSNumber)?
             .int64Value ?? 0
     }
+
     public func file(_ record: DownloadRecord) -> URL? {
         guard let name = record.fileName, DownloadPolicy.safeName(name) else { return nil }
         let url = path("Media", name)
@@ -92,6 +99,7 @@ public actor DownloadStorage {
         else { return nil }
         return url
     }
+
     public func complete(_ library: DownloadLibrary, key: DownloadTaskKey, receipt: DownloadReceipt) throws
         -> DownloadLibrary
     {
@@ -112,12 +120,15 @@ public actor DownloadStorage {
         try protect(destination)
         var proposed = library
         proposed.records[index].phase = .completed
-        proposed.records[index].receivedBytes = bytes; proposed.records[index].expectedBytes = bytes
-        proposed.records[index].resumeData = nil; proposed.records[index].message = nil
+        proposed.records[index].receivedBytes = bytes
+        proposed.records[index].expectedBytes = bytes
+        proposed.records[index].resumeData = nil
+        proposed.records[index].message = nil
         // Keep the verified final file even if saving the index fails. recover() completes the commit.
         try save(proposed)
         return proposed
     }
+
     public func recover(_ library: DownloadLibrary) throws -> DownloadLibrary {
         var proposed = library
         for index in proposed.records.indices {
@@ -144,14 +155,16 @@ public actor DownloadStorage {
             {
                 try DownloadPolicy.validate(status: 200, mime: nil, prefix: prefix(url))
                 proposed.records[index].phase = .completed
-                proposed.records[index].receivedBytes = size(url);
+                proposed.records[index].receivedBytes = size(url)
                 proposed.records[index].expectedBytes = size(url)
-                proposed.records[index].resumeData = nil; proposed.records[index].message = nil
+                proposed.records[index].resumeData = nil
+                proposed.records[index].message = nil
             }
         }
         try save(proposed)
         return proposed
     }
+
     public func remove(_ ids: Set<UUID>, from library: DownloadLibrary) throws -> DownloadLibrary {
         let selected = library.records.filter { ids.contains($0.id) }
         var moves: [(URL, URL)] = []
@@ -162,29 +175,33 @@ public actor DownloadStorage {
                 if let name = record.fileName, DownloadPolicy.safeName(name) {
                     let source = path("Media", name), target = path("Trash", name)
                     if fm.fileExists(atPath: source.path) {
-                        try fm.moveItem(at: source, to: target); moves.append((source, target))
+                        try fm.moveItem(at: source, to: target)
+                        moves.append((source, target))
                     }
                 }
             }
             try save(proposed)
         } catch {
-            moves.forEach { try? fm.moveItem(at: $0.1, to: $0.0) }
+            for (source, target) in moves { try? fm.moveItem(at: target, to: source) }
             throw error
         }
-        moves.forEach { try? fm.removeItem(at: $0.1) }
+        for (_, target) in moves { try? fm.removeItem(at: target) }
         let retained = Set(proposed.records.flatMap { $0.artwork.values })
         for name in Set(selected.flatMap { $0.artwork.values }) where !retained.contains(name) {
             try? fm.removeItem(at: path("Artwork", name))
         }
         return proposed
     }
+
     public func storeArtwork(_ data: Data, name: String) throws {
         guard DownloadPolicy.safeName(name), data.count <= 12 * 1024 * 1024 else {
             throw DownloadFailure.response
         }
         let url = path("Artwork", name)
-        try data.write(to: url, options: .atomic); try protect(url)
+        try data.write(to: url, options: .atomic)
+        try protect(url)
     }
+
     public func reconcile(_ library: DownloadLibrary) {
         let owned = [
             "Media": Set(library.records.compactMap(\.fileName)),
@@ -204,19 +221,21 @@ public actor DownloadStorage {
         // Receipts can be staged concurrently by the URLSession delegate. Leave them for its callback.
         for url in contents("Exports") { try? fm.removeItem(at: url) }
     }
+
     public func export(_ record: DownloadRecord) throws -> URL {
         guard let source = file(record) else { throw DownloadFailure.missing }
         let ext = DownloadPolicy.fileExtension(
             url: source, filename: record.source.behaviorHints?.filename, mime: nil,
             prefix: try prefix(source))
-        let directory = folder("Exports").appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let directory = folder("Exports").appending(path: UUID().uuidString, directoryHint: .isDirectory)
         try fm.createDirectory(at: directory, withIntermediateDirectories: true)
         try protect(directory)
-        let destination = directory.appendingPathComponent(DownloadPlayback.exportName(record, ext: ext))
+        let destination = directory.appending(path: DownloadPlayback.exportName(record, ext: ext))
         // Same-volume hard link gives the share sheet a readable name without copying a large video.
         try fm.linkItem(at: source, to: destination)
         return destination
     }
+
     public func finishExport(_ url: URL) {
         let directory = url.deletingLastPathComponent()
         guard
@@ -224,14 +243,18 @@ public actor DownloadStorage {
         else { return }
         try? fm.removeItem(at: directory)
     }
+
     private func contents(_ name: String) -> [URL] {
         (try? fm.contentsOfDirectory(at: folder(name), includingPropertiesForKeys: nil)) ?? []
     }
+
     private func size(_ url: URL) -> Int64 {
         ((try? fm.attributesOfItem(atPath: url.path)[.size]) as? NSNumber)?.int64Value ?? 0
     }
+
     private func prefix(_ url: URL) throws -> Data {
-        let handle = try FileHandle(forReadingFrom: url); defer { try? handle.close() };
+        let handle = try FileHandle(forReadingFrom: url)
+        defer { try? handle.close() }
         return try handle.read(upToCount: 4096) ?? Data()
     }
 }

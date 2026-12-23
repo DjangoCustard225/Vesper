@@ -59,14 +59,6 @@ public struct WatchProgress: Codable, Sendable {
 
     public init() {}
 
-    /// Rebuilds progress from synced records, newest first, within the usual record limit.
-    init(syncedRecords: [WatchRecord]) {
-        var seen = Set<String>()
-        records = Array(
-            syncedRecords.sorted { $0.updatedAt > $1.updatedAt }.filter { seen.insert($0.id).inserted }
-                .prefix(2_000))
-    }
-
     public var continueWatching: [WatchRecord] {
         var result: [WatchRecord] = []
         var hiddenAliases = Set<String>()
@@ -282,7 +274,8 @@ public struct WatchProgress: Codable, Sendable {
         let trakt = records.filter { $0.importedFromTrakt == true }
         records.removeAll { $0.importedFromTrakt == true }
         for i in records.indices {
-            records[i].importedFromTrakt = records[i].importedFromSimkl; records[i].importedFromSimkl = nil
+            records[i].importedFromTrakt = records[i].importedFromSimkl
+            records[i].importedFromSimkl = nil
         }
         mergeTrakt(entries, pending: pending)
         for i in records.indices {
@@ -307,8 +300,6 @@ public struct WatchProgress: Codable, Sendable {
         result.videos = nil
         result.behaviorHints = nil
         result.description = nil
-        result.cast = nil
-        result.director = nil
         return result
     }
 

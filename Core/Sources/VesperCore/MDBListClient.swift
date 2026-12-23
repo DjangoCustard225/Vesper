@@ -1,4 +1,5 @@
 import Foundation
+
 #if canImport(FoundationNetworking)
 import FoundationNetworking
 #endif
@@ -13,10 +14,10 @@ public struct TitleRatings: Codable, Sendable, Equatable {
     public var letterboxd: Double?
 
     public init(imdb: Double? = nil, rottenTomatoes: Int? = nil, letterboxd: Double? = nil) {
-        self.imdb = imdb; self.rottenTomatoes = rottenTomatoes; self.letterboxd = letterboxd
+        self.imdb = imdb
+        self.rottenTomatoes = rottenTomatoes
+        self.letterboxd = letterboxd
     }
-
-    public var isEmpty: Bool { imdb == nil && rottenTomatoes == nil && letterboxd == nil }
 }
 
 /// Identifies a title for an MDBList lookup, preferring the IMDb ID.
@@ -33,9 +34,11 @@ public struct RatingsTitle: Sendable, Hashable {
         default: return nil
         }
         if let imdb = MediaIdentity.validIMDb(imdbID) {
-            provider = "imdb"; id = imdb
+            provider = "imdb"
+            id = imdb
         } else if let tmdbID, tmdbID > 0 {
-            provider = "tmdb"; id = String(tmdbID)
+            provider = "tmdb"
+            id = String(tmdbID)
         } else {
             return nil
         }
@@ -83,19 +86,8 @@ public actor MDBListClient {
 
     public init(session: URLSession? = nil, cache: ResponseCache? = nil) {
         ownsSession = session == nil
-        if let session {
-            self.session = session
-        } else {
-            let configuration = URLSessionConfiguration.ephemeral
-            configuration.urlCache = nil
-            configuration.httpCookieStorage = nil
-            configuration.httpShouldSetCookies = false
-            configuration.timeoutIntervalForRequest = 8
-            configuration.timeoutIntervalForResource = 10
-            // The key travels in the query, so never follow a redirect with it.
-            self.session = URLSession(
-                configuration: configuration, delegate: TMDBRedirectGuard(), delegateQueue: nil)
-        }
+        // The key travels in the query, so a redirect is never followed with it.
+        self.session = session ?? .service(requestTimeout: 8, resourceTimeout: 10)
         disk = cache
         transport = HTTPTransport(
             session: self.session, policy: RetryPolicy(attempts: 2, budget: 10), requestTimeout: 8)

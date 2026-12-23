@@ -20,7 +20,9 @@ public struct HTTPContentRange: Equatable, Sendable {
         guard range.count == 2, let lower = number(range[0]), let upper = number(range[1]),
             let total = number(bounds[1]), lower <= upper, upper < total
         else { return nil }
-        self.lower = lower; self.upper = upper; self.total = total
+        self.lower = lower
+        self.upper = upper
+        self.total = total
     }
 }
 
@@ -48,9 +50,11 @@ public enum HTTPDownloadPolicy {
         else { return nil }
         return tag
     }
+
     public static func isIdentityEncoding(_ value: String?) -> Bool {
         value == nil || value?.isEmpty == true || value?.lowercased() == "identity"
     }
+
     public static func validateCompletion(
         status: Int, contentRange: String?, contentLength: Int64, actualBytes: Int64,
         encoding: String? = nil, mime: String?, prefix: Data
@@ -69,6 +73,7 @@ public enum HTTPDownloadPolicy {
             }
         }
     }
+
     public static func retryDelay(
         status: Int?, code: Int?, retryAfter: String?, attempt: Int, now: Date = Date(), jitter: Double = 0
     ) -> TimeInterval? {
@@ -92,6 +97,7 @@ public enum HTTPDownloadPolicy {
         }
         return delay.isFinite && delay <= 7 * 24 * 3600 ? delay : nil
     }
+
     public static func shouldRestartResume(code: Int?, status: Int?, wasResuming: Bool, recoveries: Int)
         -> Bool
     {
@@ -106,6 +112,7 @@ public enum HTTPDownloadPolicy {
             ].contains($0)
         } ?? false
     }
+
     public static func ranges(total: Int64) -> [Range<Int64>] {
         guard total > 0, total <= maximumParallelSize else { return [] }
         return stride(from: Int64(0), to: total, by: Int(blockSize)).map { $0..<min(total, $0 + blockSize) }
@@ -121,6 +128,8 @@ public struct HTTPRangeIdentity: Codable, Equatable, Sendable {
             let total, total >= HTTPDownloadPolicy.minimumParallelSize,
             total <= HTTPDownloadPolicy.maximumParallelSize
         else { return nil }
-        self.resource = ResponseCache.fingerprint(key); self.etag = etag; self.total = total
+        self.resource = ResponseCache.fingerprint(key)
+        self.etag = etag
+        self.total = total
     }
 }

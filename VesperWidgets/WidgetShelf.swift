@@ -47,7 +47,7 @@ struct WidgetShelf: Codable, Equatable {
 
     static func load() -> WidgetShelf {
         guard let directory = SharedContainer.shelfDirectory,
-            let data = try? Data(contentsOf: directory.appendingPathComponent(fileName)),
+            let data = try? Data(contentsOf: directory.appending(path: fileName)),
             let shelf = try? JSONDecoder().decode(WidgetShelf.self, from: data)
         else { return WidgetShelf() }
         return shelf
@@ -57,7 +57,7 @@ struct WidgetShelf: Codable, Equatable {
         guard let directory = SharedContainer.shelfDirectory else { throw CocoaError(.fileNoSuchFile) }
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         try JSONEncoder().encode(self).write(
-            to: directory.appendingPathComponent(Self.fileName), options: .atomic)
+            to: directory.appending(path: Self.fileName), options: .atomic)
     }
 }
 
@@ -110,7 +110,7 @@ enum SharedContainer {
 
     static var shelfDirectory: URL? {
         guard let container = url else { return nil }
-        return container.appendingPathComponent("Widgets", isDirectory: true)
+        return container.appending(path: "Widgets", directoryHint: .isDirectory)
     }
 
     static var url: URL? {

@@ -1,4 +1,5 @@
 import Foundation
+import UsenetWire
 
 /// A protocol seam for real TLS sockets and deterministic silent-server/cancellation fixtures.
 protocol NNTPWire: Sendable {
@@ -39,7 +40,9 @@ actor NNTPClient {
     private var reading = false
     private var failure: UsenetError?
     init(provider: UsenetProvider, wire: any NNTPWire, deadline: Duration = .seconds(20)) {
-        self.provider = provider; self.wire = wire; self.deadline = deadline
+        self.provider = provider
+        self.wire = wire
+        self.deadline = deadline
     }
     /// False once the socket failed or was closed; a pool must not hand it out again.
     var isUsable: Bool { failure == nil }
@@ -91,35 +94,44 @@ actor NNTPClient {
             Task { await self.abandon(requestID) }
         }
     }
+
     private func abandon(_ requestID: UUID) {
         results[requestID] = nil
         guard let index = queue.firstIndex(where: { $0.id == requestID }) else {
-            cancelledEarly.insert(requestID); return
+            cancelledEarly.insert(requestID)
+            return
         }
         queue[index].abandoned = true
         if let continuation = queue[index].continuation {
-            queue[index].continuation = nil; continuation.resume(throwing: CancellationError())
+            queue[index].continuation = nil
+            continuation.resume(throwing: CancellationError())
         } else {
             cancelledEarly.insert(requestID)
         }
         // A silent server must not hold the connection forever for a response nobody wants.
         let duration = deadline
         Task {
-            try? await Task.sleep(for: duration); self.expire(requestID)
+            try? await Task.sleep(for: duration)
+            self.expire(requestID)
         }
     }
+
     /// A request still unanswered at its deadline leaves the stream unrecoverable: fail them all.
     private func expire(_ requestID: UUID) {
         if queue.contains(where: { $0.id == requestID }) { fail(.timeout) }
     }
+
     private func fail(_ error: UsenetError) {
         if failure == nil { failure = error }
         connected = false
         wire.close()
         let pending = queue
-        queue = []; results = [:]; cancelledEarly = []
+        queue = []
+        results = [:]
+        cancelledEarly = []
         for request in pending { request.continuation?.resume(throwing: error) }
     }
+
     /// Sends strictly in issue order, so responses line up with the queue.
     private func send(_ command: String) {
         let previous = sendTail, wire = wire, data = NNTP.command(command)
@@ -128,15 +140,18 @@ actor NNTPClient {
                 try await previous?.value
                 try await wire.send(data)
             } catch {
-                self.fail(.connection); throw error
+                self.fail(.connection)
+                throw error
             }
         }
     }
+
     private func startReading() {
         guard !reading, !queue.isEmpty, failure == nil else { return }
         reading = true
         Task { await self.readResponses() }
     }
+
     private func readResponses() async {
         defer { reading = false }
         while let head = queue.first, failure == nil {
@@ -146,7 +161,8 @@ actor NNTPClient {
             } catch let error as UsenetError where error == .missingArticle {
                 outcome = .failure(error)
             } catch {
-                fail((error as? UsenetError) ?? .connection); return
+                fail((error as? UsenetError) ?? .connection)
+                return
             }
             guard failure == nil, let current = queue.first, current.id == head.id else { return }
             queue.removeFirst()
@@ -157,6 +173,7 @@ actor NNTPClient {
             }
         }
     }
+
     private func readResponse() async throws -> [Data] {
         let status = try await statusLine().code
         if [420, 423, 430].contains(status) { throw UsenetError.missingArticle }
@@ -188,6 +205,7 @@ actor NNTPClient {
             throw error
         }
     }
+
     private func bounded<T: Sendable>(_ operation: @escaping @Sendable () async throws -> T) async throws -> T
     {
         let wire = wire, duration = deadline
@@ -201,12 +219,14 @@ actor NNTPClient {
                     throw UsenetError.timeout
                 }
                 defer { group.cancelAll() }
-                guard let result = try await group.next() else { throw UsenetError.cancelled }; return result
+                guard let result = try await group.next() else { throw UsenetError.cancelled }
+                return result
             }
         } onCancel: {
             wire.close()
         }
     }
+
     private func open() async throws {
         if connected { return }
         try await wire.connect()
@@ -226,26 +246,32 @@ actor NNTPClient {
         }
         connected = true
     }
+
     /// Providers report "too many connections" through auth and greeting replies; that is a
     /// capacity limit for the pool to adapt to, not wrong credentials.
     private static func authenticationFailure(_ status: NNTPStatus) -> Error {
         NNTPConnectionLimit.matches(status) ? NNTPConnectionLimit() : UsenetError.authentication
     }
+
     private func command(_ value: String) async throws { try await wire.send(NNTP.command(value)) }
     private func statusLine() async throws -> NNTPStatus {
         guard let value = NNTPStatus(line: try await nextLine()) else { throw UsenetError.connection }
         return value
     }
+
     private func nextLine() async throws -> Data {
         while cursor >= lines.count {
-            lines = []; cursor = 0
+            lines = []
+            cursor = 0
             let chunk = try await wire.receive()
             guard !chunk.isEmpty else { throw UsenetError.connection }
             lines = framer.append(chunk)
             guard framer.pendingCount <= 64 * 1024 else { throw UsenetError.corrupt }
         }
-        defer { cursor += 1 }; return lines[cursor]
+        defer { cursor += 1 }
+        return lines[cursor]
     }
+
     private func body() async throws -> [Data] {
         var result: [Data] = [], size = 0
         while true {
@@ -255,7 +281,8 @@ actor NNTPClient {
             case .content(let bytes):
                 guard bytes.count <= 8 * 1024 * 1024 - size else { throw UsenetError.corrupt }
                 guard result.count < 131_072 else { throw UsenetError.corrupt }
-                size += bytes.count; result.append(bytes)
+                size += bytes.count
+                result.append(bytes)
             }
         }
     }
@@ -290,13 +317,19 @@ public actor NNTPPool: ArticleSource {
     private var stopped = false
     private var count: Int { clients.count + warming }
     public init(provider: UsenetProvider) throws {
-        self.provider = try provider.validated(); limit = self.provider.connections; factory = nil; depth = 2
+        self.provider = try provider.validated()
+        limit = self.provider.connections
+        factory = nil
+        depth = 2
     }
+
     init(
         provider: UsenetProvider, pipelineDepth: Int = 2,
         factory: @escaping @Sendable () throws -> NNTPClient
     ) throws {
-        self.provider = try provider.validated(); limit = self.provider.connections; self.factory = factory
+        self.provider = try provider.validated()
+        limit = self.provider.connections
+        self.factory = factory
         depth = max(1, pipelineDepth)
     }
     /// The connection count allowed, after any reduction the provider forced.
@@ -310,6 +343,7 @@ public actor NNTPPool: ArticleSource {
         throw UsenetError.unsupported
         #endif
     }
+
     public func article(_ messageID: String, priority: ArticlePriority) async throws -> [Data] {
         let id = UUID()
         return try await withTaskCancellationHandler {
@@ -317,7 +351,8 @@ public actor NNTPPool: ArticleSource {
             do {
                 try Task.checkCancellation()
                 let value = try await client.article(messageID)
-                release(id, reusable: true); return value
+                release(id, reusable: true)
+                return value
             } catch {
                 // A missing article or a cancelled request leaves a healthy socket open for reuse.
                 let usable = await client.isUsable
@@ -333,6 +368,7 @@ public actor NNTPPool: ArticleSource {
             Task { await self.cancel(id) }
         }
     }
+
     /// Opens connections before they are needed, so login round trips are not paid at playback start.
     public func warm(_ connections: Int) async {
         let wanted = min(connections, limit - count)
@@ -341,13 +377,21 @@ public actor NNTPPool: ArticleSource {
         for _ in 0..<wanted {
             Task {
                 let client: NNTPClient
-                do { client = try self.makeClient() } catch { self.warming -= 1; return }
+                do { client = try self.makeClient() } catch {
+                    self.warming -= 1
+                    return
+                }
                 do {
                     try await client.test()
                     self.warming -= 1
-                    guard !self.stopped, self.clients.count < self.limit else { await client.close(); return }
+                    guard !self.stopped, self.clients.count < self.limit else {
+                        await client.close()
+                        return
+                    }
                     let key = ObjectIdentifier(client)
-                    self.clients[key] = client; self.load[key] = 0; self.idleSince[key] = .now
+                    self.clients[key] = client
+                    self.load[key] = 0
+                    self.idleSince[key] = .now
                     self.dispatch()
                 } catch {
                     self.warming -= 1
@@ -358,23 +402,32 @@ public actor NNTPPool: ArticleSource {
             }
         }
     }
+
     public func test() async throws {
         let client = try await acquire(id: UUID(), messageID: "", priority: .playback)
-        do { try await client.test(); await stop() } catch {
+        do {
+            try await client.test()
+            await stop()
+        } catch {
             await stop()
             throw error is NNTPConnectionLimit ? UsenetError.connection : error
         }
     }
+
     private func acquire(id: UUID, messageID: String, priority: ArticlePriority) async throws -> NNTPClient {
         try Task.checkCancellation()
         guard !stopped else { throw UsenetError.cancelled }
         let priority: ArticlePriority = promoted.remove(messageID) != nil ? .playback : priority
-        if waiting.isEmpty, let client = try available(for: priority) { assign(id, client); return client }
+        if waiting.isEmpty, let client = try available(for: priority) {
+            assign(id, client)
+            return client
+        }
         return try await withCheckedThrowingContinuation {
             waiting.append(Waiter(id: id, messageID: messageID, priority: priority, continuation: $0))
             dispatch()
         }
     }
+
     /// An idle connection first, then a new one, then a second request on the least busy socket.
     /// Playback demand is never queued behind another article: it is what the player is waiting
     /// on, and a repeat request for a slow article must not land on the socket that is stalling.
@@ -383,7 +436,8 @@ public actor NNTPPool: ArticleSource {
         if let key = load.first(where: { $0.value == 0 })?.key, let client = clients[key] { return client }
         if count < limit {
             let client = try makeClient(), key = ObjectIdentifier(client)
-            clients[key] = client; load[key] = 0
+            clients[key] = client
+            load[key] = 0
             return client
         }
         if depth > 1, priority != .playback,
@@ -394,6 +448,7 @@ public actor NNTPPool: ArticleSource {
         }
         return nil
     }
+
     /// Closes unused connections whose socket is gone or that have been quiet too long.
     private func discardStaleConnections() {
         let now = ContinuousClock.now
@@ -401,13 +456,18 @@ public actor NNTPPool: ArticleSource {
             guard let client = clients[key] else { continue }
             let quiet = idleSince[key].map { $0.duration(to: now) > Self.idleLimit } ?? false
             guard quiet || !client.socketOpen else { continue }
-            clients[key] = nil; load[key] = nil; idleSince[key] = nil
+            clients[key] = nil
+            load[key] = nil
+            idleSince[key] = nil
             Task { await client.close() }
         }
     }
+
     private func assign(_ id: UUID, _ client: NNTPClient) {
-        active[id] = client; load[ObjectIdentifier(client), default: 0] += 1
+        active[id] = client
+        load[ObjectIdentifier(client), default: 0] += 1
     }
+
     public func promote(_ messageID: String) {
         let indices = waiting.indices.filter { waiting[$0].messageID == messageID }
         if indices.isEmpty {
@@ -416,6 +476,7 @@ public actor NNTPPool: ArticleSource {
             for index in indices { waiting[index].priority = .playback }
         }
     }
+
     private func release(_ id: UUID, reusable: Bool) {
         guard let client = active.removeValue(forKey: id) else { return }
         let key = ObjectIdentifier(client)
@@ -423,12 +484,15 @@ public actor NNTPPool: ArticleSource {
             load[key] = max(0, (load[key] ?? 1) - 1)
             if load[key] == 0 { idleSince[key] = .now }
             if !reusable || stopped {
-                clients[key] = nil; load[key] = nil; idleSince[key] = nil
+                clients[key] = nil
+                load[key] = nil
+                idleSince[key] = nil
                 Task { await client.close() }
             }
         }
         dispatch()
     }
+
     private func dispatch() {
         while !waiting.isEmpty, !stopped {
             let priority = waiting.map(\.priority.rawValue).max()!
@@ -436,21 +500,29 @@ public actor NNTPPool: ArticleSource {
             do {
                 guard let client = try available(for: waiting[index].priority) else { return }
                 let next = waiting.remove(at: index)
-                assign(next.id, client); next.continuation.resume(returning: client)
+                assign(next.id, client)
+                next.continuation.resume(returning: client)
             } catch {
                 waiting.remove(at: index).continuation.resume(throwing: error)
             }
         }
     }
+
     private func cancel(_ id: UUID) {
         if let index = waiting.firstIndex(where: { $0.id == id }) {
             waiting.remove(at: index).continuation.resume(throwing: CancellationError())
         }
     }
+
     public func stop() async {
-        stopped = true; promoted = []
-        let open = Array(clients.values); clients = [:]; load = [:]; idleSince = [:]
-        for waiter in waiting { waiter.continuation.resume(throwing: UsenetError.cancelled) }; waiting = []
+        stopped = true
+        promoted = []
+        let open = Array(clients.values)
+        clients = [:]
+        load = [:]
+        idleSince = [:]
+        for waiter in waiting { waiter.continuation.resume(throwing: UsenetError.cancelled) }
+        waiting = []
         for client in open { await client.close() }
     }
 }

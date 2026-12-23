@@ -39,18 +39,21 @@ struct ContentDetailLayout<Actions: View, Content: View>: View {
             && (headerSettled || (artwork?.posterURL == nil && artwork?.backdropURL == nil)
                 || artwork.map(HeaderArtworkDecode.isInMemory) == true)
     }
+
     /// Artwork a title readied in the background left in memory, used until the page's own lookup.
     private var rememberedArtwork: DetailArtwork? {
         resolvedContext == nil ? store.rememberedDetailArtwork(for: media) : nil
     }
+
     private var logoInMemory: Bool {
         guard let url = DownloadFiles.artworkURL(logoURL) else { return false }
         return ArtworkPipeline.shared.cachedImage(for: url) != nil
     }
+
     private var artworkContext: String {
         titleKey + store.metadataConfigurationRevision
             + store.metadataRevision(for: [store.detailsCacheID(media)])
-            + String(store.downloads.networkAvailable) + String(store.fanartKey != nil)
+            + String(store.downloads.networkAvailable)
     }
 
     var body: some View {
@@ -162,7 +165,9 @@ struct ContentDetailLayout<Actions: View, Content: View>: View {
                         backdropURL: artwork.backdropURL,
                         titledPosterURL: resolvedArtwork.titledPosterURL)
                 }
-                resolvedArtwork = artwork; resolvedContext = request; resolvedTitle = title
+                resolvedArtwork = artwork
+                resolvedContext = request
+                resolvedTitle = title
             }
             .task(id: logoURL) {
                 if let url = DownloadFiles.artworkURL(logoURL) {
@@ -191,7 +196,9 @@ extension ContentDetailLayout {
     /// as the page appears lets it open complete, instead of a few frames later.
     private func adoptRemembered() {
         if resolvedContext == nil, let artwork = store.rememberedDetailArtwork(for: media) {
-            resolvedArtwork = artwork; resolvedContext = artworkContext; resolvedTitle = titleKey
+            resolvedArtwork = artwork
+            resolvedContext = artworkContext
+            resolvedTitle = titleKey
         }
         if preparedLogo == nil, let logoURL, let url = DownloadFiles.artworkURL(logoURL),
             ArtworkPipeline.shared.cachedImage(for: url) != nil

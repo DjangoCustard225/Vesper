@@ -16,14 +16,13 @@ public struct PersonProfile: Codable, Hashable, Sendable {
     public var tiktok: String?
     public var youtube: String?
     public var homepage: URL?
-    public var tmdbID: Int
     public var tvdbID: Int?
 
     public init(
         name: String, biography: String? = nil, birthday: String? = nil, deathday: String? = nil,
         placeOfBirth: String? = nil, knownFor: String? = nil, aliases: [String] = [], imdbID: String? = nil,
         instagram: String? = nil, twitter: String? = nil, tiktok: String? = nil, youtube: String? = nil,
-        homepage: URL? = nil, tmdbID: Int, tvdbID: Int? = nil
+        homepage: URL? = nil, tvdbID: Int? = nil
     ) {
         self.name = name
         self.biography = biography
@@ -38,7 +37,6 @@ public struct PersonProfile: Codable, Hashable, Sendable {
         self.tiktok = tiktok
         self.youtube = youtube
         self.homepage = homepage
-        self.tmdbID = tmdbID
         self.tvdbID = tvdbID
     }
 
@@ -69,6 +67,7 @@ public struct PersonProfile: Codable, Hashable, Sendable {
         if let imdbID, imdbID.range(of: #"^nm\d{3,10}$"#, options: .regularExpression) != nil {
             links.append(PersonLink(site: .imdb, url: URL(string: "https://www.imdb.com/name/\(imdbID)/")!))
         }
+
         func handle(_ value: String?, _ site: PersonLink.Site, _ base: String) {
             guard let value = value?.trimmingCharacters(in: .whitespacesAndNewlines),
                 !value.isEmpty, value.count <= 100,
@@ -188,6 +187,6 @@ struct TMDBPersonResponse: Decodable {
             imdbID: clean(externalIds?.imdbId), instagram: clean(externalIds?.instagramId),
             twitter: clean(externalIds?.twitterId), tiktok: clean(externalIds?.tiktokId),
             youtube: clean(externalIds?.youtubeId), homepage: clean(homepage).flatMap(URL.init(string:)),
-            tmdbID: id, tvdbID: externalIds?.tvdbId.flatMap { $0 > 0 ? $0 : nil })
+            tvdbID: externalIds?.tvdbId.flatMap { $0 > 0 ? $0 : nil })
     }
 }

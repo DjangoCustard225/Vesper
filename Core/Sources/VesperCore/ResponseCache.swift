@@ -16,6 +16,9 @@ public actor ResponseCache {
     }
     private let directory: URL
     private let limit: Int
+    /// Enough that an evening of browsing doesn't push out the Home rows the next launch opens with,
+    /// and few enough to list quickly.
+    private let countLimit: Int
     private var generation = UUID()
     private var refreshes: [String: Task<Void, Never>] = [:]
     private struct FileEntry {
@@ -25,9 +28,10 @@ public actor ResponseCache {
     private var index: [URL: FileEntry]?
     private var byteCount = 0
 
-    public init(directory: URL, byteLimit: Int = 32 * 1024 * 1024) {
+    public init(directory: URL, byteLimit: Int = 32 * 1024 * 1024, countLimit: Int = 1000) {
         self.directory = directory
         limit = byteLimit
+        self.countLimit = countLimit
     }
 
     public func token() -> UUID { generation }
@@ -64,7 +68,9 @@ public actor ResponseCache {
             byteCount += data.count - (index?[url]?.size ?? 0)
             index?[url] = FileEntry(size: data.count, modified: Date())
             prune()
-        } catch { /* A cache failure must not prevent browsing. */  }
+        } catch {
+            // A cache failure must not prevent browsing.
+        }
     }
 
     public func clear() {
@@ -103,7 +109,7 @@ public actor ResponseCache {
     }
 
     private func file(_ key: String) -> URL {
-        directory.appendingPathComponent(Self.fingerprint(key) + ".json")
+        directory.appending(path: Self.fingerprint(key) + ".json")
     }
 
     private func initializeIndex() {
@@ -130,25 +136,26 @@ public actor ResponseCache {
     }
 
     private func prune() {
-        guard byteCount > limit || (index?.count ?? 0) > 250 else { return }
+        guard byteCount > limit || (index?.count ?? 0) > countLimit else { return }
         for (url, _) in (index ?? [:]).sorted(by: { $0.value.modified < $1.value.modified }) {
-            guard byteCount > limit || (index?.count ?? 0) > 250 else { break }
+            guard byteCount > limit || (index?.count ?? 0) > countLimit else { break }
             remove(url)
         }
     }
+
     // Stable opaque filenames; the original key (which may include provider configuration)
     // never goes on disk. This is a cache identifier, not a cryptographic primitive.
     public nonisolated static func fingerprint(_ value: String) -> String {
-        var first: UInt64 = 14695981039346656037, second: UInt64 = 7809847782465536322
+        var first: UInt64 = 14_695_981_039_346_656_037, second: UInt64 = 7_809_847_782_465_536_322
         for byte in value.utf8 {
-            first = (first ^ UInt64(byte)) &* 1099511628211
+            first = (first ^ UInt64(byte)) &* 1_099_511_628_211
 
-            second = (second ^ UInt64(byte)) &* 14029467366897019727
+            second = (second ^ UInt64(byte)) &* 14_029_467_366_897_019_727
         }
         return String(format: "%016llx%016llx", first, second)
     }
 }
 
-public extension Notification.Name {
-    static let vesperMetadataUpdated = Notification.Name("app.vesper.metadataUpdated")
+extension Notification.Name {
+    public static let vesperMetadataUpdated = Notification.Name("app.vesper.metadataUpdated")
 }

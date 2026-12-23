@@ -2,6 +2,7 @@ import Foundation
 
 public struct SimklSyncState: Codable, Sendable {
     public var accountID: String?
+    public var accountName: String?
     public var activities: Data?
     public var items: [String: Data] = [:]
     public var pending: [TraktHistoryChange] = []
@@ -20,7 +21,7 @@ public struct SimklSyncState: Codable, Sendable {
 
     public mutating func apply(_ data: Data, replacing: Bool = false) throws {
         guard let root = try JSONSerialization.jsonObject(with: data) as? [String: Any],
-            (root.isEmpty || root["movies"] is [Any] || root["shows"] is [Any])
+            root.isEmpty || root["movies"] is [Any] || root["shows"] is [Any]
         else { throw SimklError.response }
         if replacing { items = [:] }
         for kind in ["movies", "shows"] {
@@ -45,7 +46,9 @@ public struct SimklSyncState: Codable, Sendable {
             guard let id = imdb ?? tmdb.map({ "tmdb:\($0)" }) ?? tvdb.map({ "tvdb:\($0)" }) else { return [] }
             var media = MediaItem(
                 id: id, type: movie ? "movie" : "series", name: object["title"] as? String ?? "")
-            media.imdbID = imdb; media.tmdbID = tmdb; media.tvdbID = tvdb
+            media.imdbID = imdb
+            media.tmdbID = tmdb
+            media.tvdbID = tvdb
             func date(_ value: Any?) -> Date { (value as? String).flatMap(TraktDates.parse) ?? .distantPast }
             if movie {
                 guard row["status"] as? String == "completed" else { return [] }
@@ -72,6 +75,7 @@ public struct SimklSyncRepository: Sendable {
         return try JSONDecoder().decode(
             SimklSyncState.self, from: PersistenceIO.read(url, maximumBytes: 64 * 1024 * 1024))
     }
+
     public func save(_ state: SimklSyncState) throws {
         try FileManager.default.createDirectory(
             at: url.deletingLastPathComponent(), withIntermediateDirectories: true)

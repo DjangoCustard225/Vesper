@@ -1,9 +1,10 @@
 import Foundation
+
 #if canImport(FoundationNetworking)
 import FoundationNetworking
 #endif
 
-/// How a failed artwork load is handled: tried again later, or replaced by another picture.
+/// How a failed artwork load is handled: tried again, or left alone because trying can't help.
 public enum ArtworkFailure {
     /// Statuses that mean the picture is gone, rather than that the server is having a moment.
     public static let missingStatuses: Set<Int> = [404, 410]
@@ -23,23 +24,18 @@ public enum ArtworkFailure {
         return error is AddonError
     }
 
+    /// Failures to get through at all, as opposed to an answer that isn't the picture. The open
+    /// connection may be dead, so the next try should use a new one.
+    static func isConnectionFailure(_ error: Error) -> Bool {
+        guard let code = (error as? URLError)?.code else { return false }
+        return RetryPolicy.transientErrors.contains(code) || code == .secureConnectionFailed
+    }
+
     /// The wait, in seconds, before trying a failed picture again while it's on screen. A few
     /// quick tries cover a passing failure; after those, the next try waits for the network to
     /// come back or the app to return to the foreground.
     public static func retryDelay(afterAttempt attempt: Int) -> TimeInterval? {
-        let delays: [TimeInterval] = [2, 5, 15]
+        let delays: [TimeInterval] = [2, 5, 15, 45]
         return delays.indices.contains(attempt) ? delays[attempt] : nil
-    }
-}
-
-public enum ArtworkFallback {
-    /// Cinemeta's poster for a title with an IMDb id, the poster Stremio's own catalogs show. It
-    /// stands in when a title's poster is missing or its address no longer works.
-    public static func poster(for item: MediaItem) -> String? {
-        guard let imdb = MediaIdentity.validIMDb(item.imdbID) ?? MediaIdentity.validIMDb(item.id) else {
-            return nil
-        }
-        let poster = "https://images.metahub.space/poster/medium/\(imdb)/img"
-        return poster == item.poster ? nil : poster
     }
 }

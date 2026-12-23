@@ -1,5 +1,5 @@
-import Foundation
 import CUsenetCrypto
+import Foundation
 
 struct RARCipher: Sendable, Equatable {
     let key: Data
@@ -22,7 +22,8 @@ struct RARCipher: Sendable, Equatable {
                 }
             }
         }
-        guard success == 1 else { throw UsenetError.corrupt }; return result
+        guard success == 1 else { throw UsenetError.corrupt }
+        return result
     }
 }
 
@@ -32,8 +33,10 @@ actor RARKeyStore {
     private let legacyUnicode: Bool
     private var keys: [Data: (Data, Data)] = [:]
     init(password: String, legacyUnicode: Bool = false) {
-        self.password = password; self.legacyUnicode = legacyUnicode
+        self.password = password
+        self.legacyUnicode = legacyUnicode
     }
+
     func rar3(salt: Data, checked: Bool = false) throws -> RARCipher {
         try Task.checkCancellation()
         guard !password.isEmpty, password.utf16.count <= 256, !password.contains("\0"),
@@ -49,7 +52,8 @@ actor RARKeyStore {
             legacyUnicode
             ? password.unicodeScalars.map { UInt16(truncatingIfNeeded: $0.value) } : Array(password.utf16)
         for value in units {
-            raw.append(UInt8(truncatingIfNeeded: value)); raw.append(UInt8(truncatingIfNeeded: value >> 8))
+            raw.append(UInt8(truncatingIfNeeded: value))
+            raw.append(UInt8(truncatingIfNeeded: value >> 8))
         }
         var key = Data(count: 16), iv = Data(count: 16)
         let success = key.withUnsafeMutableBytes { key in
@@ -66,9 +70,11 @@ actor RARKeyStore {
             }
         }
         guard success == 1 else { throw UsenetError.unsupported }
-        try Task.checkCancellation(); remember(cacheID, key: key, value: iv)
+        try Task.checkCancellation()
+        remember(cacheID, key: key, value: iv)
         return RARCipher(key: key, iv: iv, passwordChecked: checked)
     }
+
     func rar5(
         salt: Data, logRounds: Int, iv: Data, check: Data? = nil, checkHash: Data? = nil,
         headerChecked: Bool = false
@@ -81,7 +87,8 @@ actor RARKeyStore {
         let cacheID = Data([5, UInt8(logRounds)]) + salt
         let key: Data, verification: Data
         if let existing = keys[cacheID] {
-            key = existing.0; verification = existing.1
+            key = existing.0
+            verification = existing.1
         } else {
             let raw = Data(password.utf8)
             var derived = Data(count: 32), verify = Data(count: 8)
@@ -98,8 +105,11 @@ actor RARKeyStore {
                     }
                 }
             }
-            guard success == 1 else { throw UsenetError.unsupported }; try Task.checkCancellation()
-            remember(cacheID, key: derived, value: verify); key = derived; verification = verify
+            guard success == 1 else { throw UsenetError.unsupported }
+            try Task.checkCancellation()
+            remember(cacheID, key: derived, value: verify)
+            key = derived
+            verification = verify
         }
         if let check {
             guard check.count == 8, let checkHash, checkHash.count == 4,
@@ -109,14 +119,20 @@ actor RARKeyStore {
         }
         return RARCipher(key: key, iv: iv, passwordChecked: headerChecked || check != nil)
     }
+
     func clear() { keys.removeAll() }
     private func remember(_ id: Data, key: Data, value: Data) {
-        if keys.count >= 128 { keys.removeAll() }; keys[id] = (key, value)
+        if keys.count >= 128 { keys.removeAll() }
+        keys[id] = (key, value)
     }
+
     private static func equal(_ a: Data, _ b: Data) -> Bool {
-        guard a.count == b.count else { return false }; var difference: UInt8 = 0
-        for (x, y) in zip(a, b) { difference |= x ^ y }; return difference == 0
+        guard a.count == b.count else { return false }
+        var difference: UInt8 = 0
+        for (x, y) in zip(a, b) { difference |= x ^ y }
+        return difference == 0
     }
+
     private static func hash(_ data: Data) throws -> Data {
         var output = Data(count: 32)
         let success = output.withUnsafeMutableBytes { output in
@@ -126,6 +142,7 @@ actor RARKeyStore {
                     output.bindMemory(to: UInt8.self).baseAddress!)
             }
         }
-        guard success == 1 else { throw UsenetError.corrupt }; return output
+        guard success == 1 else { throw UsenetError.corrupt }
+        return output
     }
 }

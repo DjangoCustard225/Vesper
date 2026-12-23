@@ -1,75 +1,13 @@
 import SwiftUI
 import UIKit
 
-/// A settings row naming a credential, opening a native sheet to edit it.
-struct CredentialRow: View {
-    let title: String
-    @Binding var text: String
-    var prompt = "Required"
-    /// The page's save and verify, run when the sheet is confirmed.
-    var commit: (() -> Void)? = nil
-    @State private var editing = false
-
-    var body: some View {
-        Button {
-            editing = true
-        } label: {
-            HStack {
-                Text(title).foregroundStyle(.primary)
-                Spacer()
-                Image(systemName: "chevron.right").font(.footnote.weight(.semibold))
-                    .foregroundStyle(.tertiary).accessibilityHidden(true)
-            }.contentShape(Rectangle())
-        }
-        .buttonStyle(.plain).accessibilityHint("Edits \(title)")
-        .sheet(isPresented: $editing) {
-            CredentialSheet(title: title, prompt: prompt, text: $text, commit: commit)
-        }
-    }
-}
-
-/// A native sheet holding one credential field. Its checkmark, or the keyboard's Done key, closes
-/// the sheet and saves and verifies the page's credentials.
-struct CredentialSheet: View {
-    let title: String
-    let prompt: String
-    @Binding var text: String
-    var commit: (() -> Void)?
-    @Environment(\.dismiss) private var dismiss
-
-    var body: some View {
-        NavigationStack {
-            Form {
-                Section {
-                    CredentialTextField(
-                        prompt: prompt, text: $text, accessibilityLabel: title, onReturn: confirm
-                    )
-                    .frame(maxWidth: .infinity, minHeight: 22)
-                }
-            }
-            .navigationTitle(title).navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .confirmationAction) {
-                    Button(
-                        commit == nil ? "Done" : "Save and Verify", systemImage: "checkmark", action: confirm)
-                }
-            }
-        }
-        .presentationDetents([.medium]).presentationDragIndicator(.visible)
-    }
-
-    private func confirm() {
-        dismiss()
-        commit?()
-    }
-}
-
 /// One save-and-verify attempt at a time for a credentials page. Editing a field or leaving the page
 /// cancels the attempt, and only the attempt still current reports success or an error.
 @MainActor @Observable
 final class CredentialVerifier {
     private(set) var verifying = false
-    var error: String?
+    /// The last attempt was turned down, until something is changed.
+    private(set) var failed = false
     @ObservationIgnored private var task: Task<Void, Never>?
     @ObservationIgnored private var attempt = UUID()
 
@@ -79,9 +17,14 @@ final class CredentialVerifier {
         let id = UUID()
         attempt = id
         verifying = true
-        error = nil
+        failed = false
         task = Task {
-            defer { if attempt == id { verifying = false; task = nil } }
+            defer {
+                if attempt == id {
+                    verifying = false
+                    task = nil
+                }
+            }
             do {
                 try await save()
                 guard !Task.isCancelled, attempt == id else { return }
@@ -90,8 +33,8 @@ final class CredentialVerifier {
             } catch is CancellationError {
             } catch {
                 guard !Task.isCancelled, attempt == id else { return }
-                Haptics.play(.error)
-                self.error = error.localizedDescription
+                failed = true
+                NoticePill.error(error.localizedDescription)
             }
         }
     }
@@ -99,44 +42,15 @@ final class CredentialVerifier {
     /// Stops the attempt in progress, if any.
     func cancel() {
         attempt = UUID()
-        task?.cancel(); task = nil
+        task?.cancel()
+        task = nil
         verifying = false
     }
 
-    /// A field changed: stop verifying the old value and clear its error.
+    /// A field changed: stop verifying the old value and forget its failure.
     func reset() {
         cancel()
-        error = nil
-    }
-}
-
-/// A credentials page's last error, under its fields.
-struct CredentialErrorSection: View {
-    let error: String?
-
-    var body: some View {
-        if let error {
-            Section { Text(error).font(.footnote).foregroundStyle(.red) }
-        }
-    }
-}
-
-/// The toolbar's save and verify checkmark, replaced by a spinner while verification runs.
-struct SaveVerifyButton: View {
-    let busy: Bool
-    let disabled: Bool
-    let action: () -> Void
-
-    var body: some View {
-        Button(action: action) {
-            if busy {
-                ProgressView().controlSize(.small)
-            } else {
-                Image(systemName: "checkmark")
-            }
-        }
-        .accessibilityLabel(busy ? "Verifying" : "Save and Verify")
-        .disabled(busy || disabled)
+        failed = false
     }
 }
 
@@ -196,6 +110,7 @@ struct CredentialTextField: UIViewRepresentable {
             self.text = text
             self.onReturn = onReturn
         }
+
         @objc func changed(_ field: UITextField) { text.wrappedValue = field.text ?? "" }
         func textFieldShouldReturn(_ field: UITextField) -> Bool {
             field.resignFirstResponder()
@@ -203,5 +118,4 @@ struct CredentialTextField: UIViewRepresentable {
             return true
         }
     }
-
 }
