@@ -23,7 +23,7 @@
 ## Features
 
 - Stream through Stremio add-ons, including debrid, or your own Usenet provider.
-- Play Dolby Vision and HDR in the built-in player, or open videos in Infuse, Outplayer or VLC.
+- Play content using the built-in player, or in Infuse, Outplayer or VLC.
 - Download videos to watch offline.
 - Sync what you've watched with Trakt or SIMKL.
 
