@@ -56,6 +56,6 @@ The IPA is saved to `xtool/Vesper.ipa`. Your build won't include a TMDB key, so 
 
 ## Credits
 
-Vesper is independent of Stremio. Playback uses [AetherEngine](https://github.com/superuser404notfound/AetherEngine), and Usenet support includes code from SwiftNZB ([MIT license](Packages/UsenetEngine/LICENSE)). Other notices are in **Settings → About → Credits**.
+Vesper is independent of Stremio. Playback uses [AetherEngine](https://github.com/superuser404notfound/AetherEngine), and Usenet support includes code from [SwiftNZB](https://github.com/valentinlehmann/swiftnzb) ([MIT license](Packages/UsenetEngine/LICENSE)). Other notices are in **Settings → About → Credits**.
 
 Vesper is available under the [MIT License](LICENSE).
