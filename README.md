@@ -4,16 +4,20 @@
 
 <h1 align="center">Vesper</h1>
 
-<p align="center">Find and watch movies and shows from your own sources, on iPhone and iPad.</p>
+<p align="center">A native iOS content hub</p>
 
 <p align="center">
-  <a href="https://intradeus.github.io/http-protocol-redirector?r=altstore://source?url=https://raw.githubusercontent.com/DjangoCustard225/Vesper/main/altsource/source.json"><picture><source media="(max-width: 600px)" srcset="docs/buttons/altstore-compact.svg"><img src="docs/buttons/altstore.svg" width="30%" alt="Add to AltStore"></picture></a>
-  <a href="https://intradeus.github.io/http-protocol-redirector?r=sidestore://source?url=https://raw.githubusercontent.com/DjangoCustard225/Vesper/main/altsource/source.json"><picture><source media="(max-width: 600px)" srcset="docs/buttons/sidestore-compact.svg"><img src="docs/buttons/sidestore.svg" width="30%" alt="Add to SideStore"></picture></a>
-  <a href="https://intradeus.github.io/http-protocol-redirector?r=feather://source/https://raw.githubusercontent.com/DjangoCustard225/Vesper/main/altsource/source.json"><picture><source media="(max-width: 600px)" srcset="docs/buttons/feather-compact.svg"><img src="docs/buttons/feather.svg" width="30%" alt="Add to Feather"></picture></a>
+  <img src="https://img.shields.io/badge/iOS-27%2B-007AFF?style=flat-square" alt="Requires iOS 27 or later">
 </p>
 
 <p align="center">
-  <a href="https://github.com/DjangoCustard225/Vesper/releases/latest/download/Vesper.ipa">Download the IPA</a> · Requires iOS 27
+  <a href="https://intradeus.github.io/http-protocol-redirector?r=altstore://source?url=https://raw.githubusercontent.com/DjangoCustard225/Vesper/main/altsource/source.json"><picture><source media="(max-width: 600px)" srcset="docs/buttons/altstore-compact.svg" width="30%"><img src="docs/buttons/altstore.svg" width="150" alt="Add to AltStore"></picture></a>
+  <a href="https://intradeus.github.io/http-protocol-redirector?r=sidestore://source?url=https://raw.githubusercontent.com/DjangoCustard225/Vesper/main/altsource/source.json"><picture><source media="(max-width: 600px)" srcset="docs/buttons/sidestore-compact.svg" width="30%"><img src="docs/buttons/sidestore.svg" width="150" alt="Add to SideStore"></picture></a>
+  <a href="https://intradeus.github.io/http-protocol-redirector?r=feather://source/https://raw.githubusercontent.com/DjangoCustard225/Vesper/main/altsource/source.json"><picture><source media="(max-width: 600px)" srcset="docs/buttons/feather-compact.svg" width="30%"><img src="docs/buttons/feather.svg" width="150" alt="Add to Feather"></picture></a>
+</p>
+
+<p align="center">
+  <a href="https://github.com/DjangoCustard225/Vesper/releases/latest/download/Vesper.ipa">Download the IPA</a>
 </p>
 
 <p align="center">
