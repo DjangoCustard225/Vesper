@@ -17,10 +17,6 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/DjangoCustard225/Vesper/releases/latest/download/Vesper.ipa">Download the IPA</a>
-</p>
-
-<p align="center">
   <img src="docs/screenshots/vesper.png" width="100%" alt="Vesper on iPad in landscape and on iPhone">
 </p>
 
@@ -33,7 +29,7 @@
 
 ## Get started
 
-1. Tap a button above to add Vesper to AltStore, SideStore or Feather, then install it from there. You can also download the IPA and sign it yourself.
+1. Tap a button above to add Vesper to AltStore, SideStore or Feather, then install it from there. You can also [download the IPA](https://github.com/DjangoCustard225/Vesper/releases/latest/download/Vesper.ipa) and sign it yourself.
 2. Open Vesper and follow the setup.
 3. Add a source. Vesper doesn't come with any:
    - **Stremio add-on:** copy its install link, then paste it in **Settings → Sources → Add an Add-on**.
