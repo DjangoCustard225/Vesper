@@ -29,7 +29,7 @@ struct SetupPage<Content: View>: View {
             }
             content
         }
-        .scrollContentBackground(.hidden).appBackground()
+        .readableColumn().scrollContentBackground(.hidden).appBackground()
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             if let progress {

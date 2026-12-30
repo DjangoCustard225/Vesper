@@ -1,6 +1,17 @@
 @preconcurrency import CoreSpotlight
+import SwiftUI
 import UniformTypeIdentifiers
 import VesperCore
+
+/// Keeps Spotlight up to date. Apart from the app's root view, which would otherwise be looked over again
+/// each time a playing video's progress is saved.
+struct SpotlightUpdates: ViewModifier {
+    @Environment(AppStore.self) private var store
+
+    func body(content: Content) -> some View {
+        content.task(id: SpotlightIndex.revision(store)) { await SpotlightIndex.update(store) }
+    }
+}
 
 /// Puts library and Continue Watching titles in Spotlight. The index stays on this device.
 @MainActor enum SpotlightIndex {
@@ -37,7 +48,7 @@ import VesperCore
         let items = titles.map { title in
             let attributes = CSSearchableItemAttributeSet(contentType: .movie)
             attributes.title = title.name
-            attributes.contentDescription = [title.type == "series" ? "TV Show" : "Movie", title.releaseInfo]
+            attributes.contentDescription = [title.type == "series" ? "Show" : "Movie", title.releaseInfo]
                 .compactMap { $0 }.joined(separator: " · ")
             return CSSearchableItem(
                 uniqueIdentifier: title.key, domainIdentifier: domain, attributeSet: attributes)

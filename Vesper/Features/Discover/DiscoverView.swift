@@ -2,6 +2,7 @@ import SwiftUI
 import TipKit
 import VesperCore
 
+/// Home: the hero, what is being watched, then a row for each catalog.
 struct DiscoverView: View {
     @Environment(AppStore.self) private var store
     @State private var heroPage = ImmersiveArtworkPage()
@@ -10,81 +11,123 @@ struct DiscoverView: View {
 
     var body: some View {
         let items = store.heroItems
-        let continuing = store.showContinueWatching ? store.continueWatching : []
-        // Until the first catalogs arrive, the hero's place is held so the page doesn't jump down
-        // when it lands. A hero that turns out to have nothing to show gives the space back.
-        let heroPending =
-            items.isEmpty && !store.catalogPresentation.rows.isEmpty
-            && (store.isLoading || (store.feeds.isEmpty && store.tmdbFeeds.isEmpty))
-        return GeometryReader { viewport in
-            // A wide window, such as a full-screen iPad, lays the hero out as the TV app does there:
-            // a wide picture over part of the screen, title and buttons on the left, rows below.
-            let wide = sizeClass == .regular
-            let isLandscape = wide || viewport.size.width > viewport.size.height
-            let insets = viewport.safeAreaInsets
-            // A phone in landscape fills the whole screen, down past the tab bar, with the title and
-            // buttons raised clear of it. Portrait leaves the next row peeking below.
-            let heroHeight =
-                wide
-                // Landscape gives the picture most of the screen, with the first row peeking below.
-                ? viewport.size.height * (viewport.size.width > viewport.size.height ? 0.76 : 0.62)
-                : isLandscape
-                    ? viewport.size.height + insets.bottom
-                    : Design.heroHeight(forScreen: viewport.size.height + insets.bottom)
-            let heroClearance = isLandscape && !wide ? max(insets.bottom, 64) : 0
-            ImmersiveScrollView(
-                artwork: ImmersiveArtworkSource(backdrop: nil, poster: nil),
-                headerHeight: items.isEmpty ? 0 : heroHeight,
-                // One backdrop per carousel page, including the repeat of the first at the end.
-                artworks: HeroCarousel.pages(items).map {
-                    ImmersiveArtworkSource(
-                        backdrop: $0.item.background, poster: $0.item.poster,
-                        prefersPoster: $0.item.type == "series")
-                },
-                artworkPage: heroPage, isLandscape: isLandscape,
-                // The hero's colours carry on behind the first rows instead of ending on black.
-                bottomBleed: isLandscape ? 0 : 280, fadesUnderTopBar: false, fadesUnderTabBar: true
-            ) {
-                VStack(alignment: .leading, spacing: 24) {
-                    ZStack {
-                        if !items.isEmpty {
-                            HeroCarousel(
-                                items: items, height: heroHeight, isLandscape: isLandscape, stacksTitle: wide,
-                                centersTitle: viewport.size.width < viewport.size.height,
-                                sideInsets: (insets.leading, insets.trailing), bottomClearance: heroClearance,
-                                horizontalPage: heroPage
-                            )
-                            .id(store.heroCatalogID)
-                            .transition(.opacity)
-                        } else if heroPending {
-                            HeroPlaceholder().frame(height: heroHeight).transition(.opacity)
-                        }
-                    }
-                    .animation(reduceMotion ? nil : .easeOut(duration: 0.45), value: items.isEmpty)
-                    if !continuing.isEmpty {
-                        VStack(alignment: .leading, spacing: 12) {
-                            Text("Continue Watching").font(.title2.bold()).padding(.horizontal, 20)
-                            TipView(TitleOptionsTip()).padding(.horizontal, 20)
-                            ContinueWatchingShelf(records: continuing)
-                        }
-                    }
-                    HomeUpNext()
-                    HomeCatalogSections(width: viewport.size.width)
-                }.padding(.bottom, 20).frame(maxWidth: .infinity)
-            }
+        let heroIsPending = heroIsPending(items)
+        GeometryReader { viewport in
+            page(items: items, hero: HeroShape(viewport, isWide: sizeClass == .regular), viewport.size.width)
         }
-        .ignoresSafeArea(.container, edges: items.isEmpty && !heroPending ? [] : .top)
+        .ignoresSafeArea(.container, edges: items.isEmpty && !heroIsPending ? [] : .top)
         .appBackground()
         // The bar stays, clear and empty, rather than hidden. Opening a title from a page
         // without a top bar, then letting go of a swipe back, left that title page without its back
         // and library buttons.
+        .measuresScrolling("Home")
         .navigationTitle("Discover").navigationBarTitleDisplayMode(.inline)
         .toolbar(.visible, for: .navigationBar).toolbarBackground(.hidden, for: .navigationBar)
         .toolbar { ToolbarItem(placement: .principal) { Color.clear.frame(width: 1, height: 1) } }
-        .onChange(of: store.heroCatalogID) { _, _ in
-            heroPage.value = 0
-        }
+        .onChange(of: store.heroCatalogID) { _, _ in heroPage.value = 0 }
         .modifier(HomeFailureRecovery())
+    }
+
+    /// Until the first catalogs arrive, the hero's place is held so the page doesn't jump down when it
+    /// lands. A hero that turns out to have nothing to show gives the space back.
+    private func heroIsPending(_ items: [MediaItem]) -> Bool {
+        items.isEmpty && !store.catalogPresentation.rows.isEmpty
+            && (store.isLoading || (store.feeds.isEmpty && store.tmdbFeeds.isEmpty))
+    }
+
+    private func page(items: [MediaItem], hero: HeroShape, _ width: CGFloat) -> some View {
+        ImmersiveScrollView(
+            artwork: ImmersiveArtworkSource(backdrop: nil, poster: nil),
+            headerHeight: items.isEmpty ? 0 : hero.height,
+            // One backdrop per carousel page, including the repeat of the first at the end.
+            artworks: HeroCarousel.pages(items).map {
+                ImmersiveArtworkSource(
+                    backdrop: $0.item.background, poster: $0.item.poster,
+                    prefersPoster: $0.item.type == "series")
+            },
+            artworkPage: heroPage, isLandscape: hero.isLandscape,
+            // The hero's colours carry on behind the first rows instead of ending on black.
+            bottomBleed: hero.isLandscape ? 0 : 280
+        ) {
+            VStack(alignment: .leading, spacing: 24) {
+                self.hero(items, hero)
+                ContinueWatchingSection()
+                HomeUpNext()
+                HomeCatalogSections(width: width)
+            }
+            .padding(.bottom, 20).frame(maxWidth: .infinity)
+        }
+    }
+
+    private func hero(_ items: [MediaItem], _ shape: HeroShape) -> some View {
+        ZStack {
+            if !items.isEmpty {
+                HeroCarousel(
+                    items: items, height: shape.height, isLandscape: shape.isLandscape,
+                    stacksTitle: shape.isWide, centersTitle: shape.isUpright,
+                    sideInsets: (shape.insets.leading, shape.insets.trailing),
+                    bottomClearance: shape.bottomClearance, horizontalPage: heroPage
+                )
+                .id(store.heroCatalogID)
+                .transition(.opacity)
+            } else if heroIsPending(items) {
+                HeroPlaceholder().frame(height: shape.height).transition(.opacity)
+            }
+        }
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.45), value: items.isEmpty)
+    }
+
+}
+
+/// A view of its own: the list changes every few seconds while a video plays, and only this row should be
+/// drawn again for it.
+private struct ContinueWatchingSection: View {
+    @Environment(AppStore.self) private var store
+
+    var body: some View {
+        let records = store.showContinueWatching ? store.continueWatching : []
+        if !records.isEmpty {
+            VStack(alignment: .leading, spacing: 12) {
+                Text("Continue Watching").sectionHeading().padding(.horizontal, 20)
+                TipView(TitleOptionsTip()).padding(.horizontal, 20)
+                ContinueWatchingShelf(records: records)
+            }
+        }
+    }
+}
+
+/// How large the hero is, and how it is laid out, in the window it has now.
+private struct HeroShape {
+    /// A wide window, such as a full-screen iPad, lays the hero out as the TV app does there: a wide
+    /// picture over part of the screen, title and buttons on the left, rows below.
+    let isWide: Bool
+    let isLandscape: Bool
+    /// Taller than it is wide, whatever the device.
+    let isUpright: Bool
+    let height: CGFloat
+    /// Room at the foot for the tab bar, where the hero runs behind it.
+    let bottomClearance: CGFloat
+    let insets: EdgeInsets
+
+    init(_ viewport: GeometryProxy, isWide: Bool) {
+        let size = viewport.size
+        let isOnItsSide = size.width > size.height
+        insets = viewport.safeAreaInsets
+        self.isWide = isWide
+        isLandscape = isWide || isOnItsSide
+        isUpright = size.width < size.height
+        if isWide {
+            // On its side, nearly all of a 16:9 picture, with the first row starting below it.
+            height = size.height * (isOnItsSide ? 0.78 : 0.52)
+        } else if isLandscape {
+            // A phone on its side is filled down past the tab bar, with the title and buttons raised
+            // clear of it.
+            height = size.height + insets.bottom
+        } else {
+            // Upright, the next row peeks up below.
+            height = Design.heroHeight(forScreen: size.height + insets.bottom)
+        }
+        bottomClearance = isLandscape && !isWide ? max(insets.bottom, 64) : 0
     }
 }
 
@@ -134,16 +177,16 @@ private struct HomeCatalogSections: View {
             }
             if store.tmdbCredential == nil {
                 VStack(alignment: .leading, spacing: 12) {
-                    Text("Discover with TMDB").font(.title2.bold())
+                    Text("Discover with TMDB").sectionHeading()
                     Text(
-                        "Add your TMDB key in Settings to browse movies, series, and cast portraits."
+                        "Add your TMDB key in Settings to browse movies, shows and cast portraits."
                     ).foregroundStyle(.secondary)
                     NavigationLink {
                         TMDBSettingsView()
                     } label: {
                         Label("Connect TMDB", systemImage: "key").accentButtonForeground()
                     }.buttonStyle(.glassProminent)
-                }.padding(24)
+                }.padding(.horizontal, Design.pageMargin).padding(.vertical, 24)
             }
             ForEach(catalogs) { row in
                 HomeCatalogShelf(row: row)
@@ -175,7 +218,7 @@ private struct HomeCatalogPrefetch: ViewModifier {
     func body(content: Content) -> some View {
         content.prefetchArtwork(
             prefetch.urls(rows: rows, width: width, posterWidth: posterWidth),
-            size: ArtworkDecodeSize(width: posterWidth, height: posterWidth * 1.5, scale: scale),
+            size: PosterFinish.size(width: posterWidth, scale: scale),
             later: prefetch.later(rows: rows, width: width, posterWidth: posterWidth))
     }
 }
@@ -194,27 +237,30 @@ private struct HomeCatalogShelf: View {
                 }
             } label: {
                 CatalogHeading(title: row.title)
-            }.buttonStyle(.plain).accessibilityLabel("See all \(row.title)").padding(.horizontal, 20)
+            }.buttonStyle(.card).accessibilityLabel("See all \(row.title)").padding(.horizontal, 20)
             if let error = row.error {
                 // Rows that loaded keep their titles; only the ones that failed are asked again.
                 ErrorNotice(message: error) { Task { await store.refresh(preservingUnchanged: true) } }
                     .padding(.horizontal, 20)
             }
-            if row.items.isEmpty, row.error == nil {
-                if row.isLoading {
+            if row.error == nil || !row.items.isEmpty {
+                LoadingSwap(isLoading: row.items.isEmpty && row.isLoading) {
+                    titles
+                } placeholder: {
                     SkeletonShelf(showsTitle: false)
-                } else if case .combined(let group) = row.catalog,
-                    row.isUnavailable
-                {
-                    NavigationLink("Edit Catalog") { CombinedCatalogEditor(group: group) }
-                        .padding(.horizontal, 20)
-                } else {
-                    Text("No titles in this catalog yet.").font(.subheadline).foregroundStyle(.secondary)
-                        .padding(.horizontal, 20)
                 }
-            } else if !row.items.isEmpty {
-                PosterShelf(items: row.items)
             }
+        }
+    }
+
+    @ViewBuilder private var titles: some View {
+        if !row.items.isEmpty {
+            PosterShelf(items: row.items)
+        } else if case .combined(let group) = row.catalog, row.isUnavailable {
+            NavigationLink("Edit Catalog") { CombinedCatalogEditor(group: group) }.padding(.horizontal, 20)
+        } else {
+            Text("No titles in this catalog yet.").font(.subheadline).foregroundStyle(.secondary)
+                .padding(.horizontal, 20)
         }
     }
 }
@@ -238,24 +284,29 @@ struct FeaturedCard: View {
     /// The carousel's position and this card's page in it. The title dissolves with the artwork
     /// while Play and + stay solid, switching to the next title's at the midpoint.
     var page: (position: ImmersiveArtworkPage, index: Int)? = nil
+    /// Shows the title's description, from the info button a stacked title has.
+    var showAbout: (MediaItem) -> Void = { _ in }
 
     private var media: MediaItem { presentation?.media ?? item }
 
     private var saved: Bool { store.contains(media) }
+
+    /// A stacked title lines up with the rows below it.
+    private var inset: CGFloat { stacksTitle ? 20 : isLandscape ? 40 : 24 }
 
     var body: some View {
         ZStack(alignment: isLandscape ? .bottomLeading : .bottom) {
             // The whole card opens the title. VoiceOver reaches the same page through the title below,
             // so it isn't read twice.
             NavigationLink {
-                DetailView(item: media)
+                TitlePage(item: media)
             } label: {
                 Color.clear.frame(maxWidth: .infinity, maxHeight: .infinity).contentShape(Rectangle())
             }.buttonStyle(.plain).accessibilityHidden(true)
             Group {
                 if isLandscape && stacksTitle {
-                    VStack(alignment: centersTitle ? .center : .leading, spacing: 20) {
-                        title.frame(maxWidth: 420, alignment: centersTitle ? .center : .leading)
+                    VStack(alignment: centersTitle ? .center : .leading, spacing: 24) {
+                        title.frame(maxWidth: 440, alignment: centersTitle ? .center : .leading)
                         buttons
                     }
                     .frame(maxWidth: .infinity, alignment: centersTitle ? .center : .leading)
@@ -274,9 +325,9 @@ struct FeaturedCard: View {
                     }.frame(maxWidth: .infinity)
                 }
             }
-            .padding(.leading, (isLandscape ? 40 : 24) + sideInsets.leading)
-            .padding(.trailing, (isLandscape ? 40 : 24) + sideInsets.trailing)
-            .padding(.bottom, (isLandscape ? 32 : 48) + bottomClearance)
+            .padding(.leading, inset + sideInsets.leading)
+            .padding(.trailing, inset + sideInsets.trailing)
+            .padding(.bottom, (stacksTitle ? 40 : isLandscape ? 32 : 48) + bottomClearance)
         }
         .frame(height: height)
     }
@@ -299,7 +350,7 @@ struct FeaturedCard: View {
 
     private var titleLink: some View {
         NavigationLink {
-            DetailView(item: media)
+            TitlePage(item: media)
         } label: {
             PosterTitle(
                 name: media.name, logoURL: nil, preparedImage: presentation?.titleImage,
@@ -308,30 +359,29 @@ struct FeaturedCard: View {
             )
             // The title logo fades in when it's ready rather than popping in.
             .animation(reduceMotion ? nil : .easeOut(duration: 0.35), value: presentation == nil)
-        }.buttonStyle(.plain).accessibilityLabel("Details for \(media.name)")
+        }.buttonStyle(.card).accessibilityLabel("Details for \(media.name)")
     }
 
     private var actions: some View {
-        HStack(spacing: 12) {
-            NavigationLink {
-                DetailView(item: media, startPlayback: true)
-            } label: {
-                Label("Play", systemImage: "play.fill")
-                    .font(.headline).padding(.horizontal, 30).frame(minHeight: 48)
-            }.buttonStyle(PrimaryPlayButtonStyle())
-                .accessibilityLabel("Play \(media.name)")
-            Button {
-                Haptics.play(saved ? .light : .success)
-                store.toggleLibrary(media)
-            } label: {
-                LibraryToggleSymbol(saved: saved)
-                    .font(.title3.weight(.semibold)).frame(width: 48, height: 48)
-                    .foregroundStyle(.white)
-            }.buttonStyle(.glass).buttonBorderShape(.circle)
-                .accessibilityLabel(
-                    saved ? "Remove \(media.name) from library" : "Add \(media.name) to library"
-                )
-                .accessibilityValue(saved ? "Saved" : "Not saved")
+        HStack(spacing: HeaderButtons.spacing) {
+            // Kept in place while the description is on its way, so the row doesn't shift.
+            if stacksTitle, presentation == nil || media.description?.isEmpty == false {
+                HeaderInfoButton(name: media.name) { showAbout(media) }
+                    .disabled(media.description?.isEmpty ?? true)
+            }
+            FeaturedPlayButton(media: media, wide: stacksTitle)
+            libraryButton.buttonStyle(HeaderCircleButtonStyle(wide: stacksTitle))
         }
+    }
+
+    private var libraryButton: some View {
+        Button {
+            Haptics.play(saved ? .light : .success)
+            store.toggleLibrary(media)
+        } label: {
+            LibraryToggleSymbol(saved: saved)
+        }
+        .accessibilityLabel(saved ? "Remove \(media.name) from library" : "Add \(media.name) to library")
+        .accessibilityValue(saved ? "Saved" : "Not saved")
     }
 }

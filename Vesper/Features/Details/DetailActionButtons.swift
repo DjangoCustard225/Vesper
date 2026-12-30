@@ -6,6 +6,8 @@ import VesperCore
 struct DetailPlayButton: View {
     @Environment(AppStore.self) private var store
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.horizontalSizeClass) private var widthClass
+    @Environment(\.verticalSizeClass) private var heightClass
     let media: MediaItem
     let choice: DetailPlaybackChoice?
     /// Details or the episode to play are still loading.
@@ -19,7 +21,8 @@ struct DetailPlayButton: View {
             ).isEmpty
     }
 
-    /// "Resume" once the default video has saved progress, and the episode for a series.
+    /// "Resume" once the default video has saved progress, and the episode for a series. A show that
+    /// starts from the beginning says so in words.
     private var title: String {
         guard let choice else { return "Play" }
         let verb =
@@ -27,12 +30,13 @@ struct DetailPlayButton: View {
         if media.type == "series", let episode = choice.episode, episode.season != nil,
             episode.episode != nil
         {
+            if verb == "Play", episode.season == 1, episode.episode == 1 { return "Play First Episode" }
             return verb + " " + episode.label
         }
         return verb
     }
 
-    /// The saved position playback would resume from, for the bar and time left under the label.
+    /// The saved position playback would resume from, for the bar and the time left.
     private var resume: WatchRecord? {
         guard let choice else { return nil }
         guard let record = store.watchProgress.resumeRecord(for: media, videoID: choice.id),
@@ -41,40 +45,47 @@ struct DetailPlayButton: View {
         return record
     }
 
-    private static func timeLeft(_ record: WatchRecord) -> String {
-        let minutes = max(1, Int(((record.duration - record.elapsed) / 60).rounded(.up)))
-        return minutes >= 60 ? "\(minutes / 60)h \(minutes % 60)m left" : "\(minutes)m left"
+    /// "2h 41m", and which episode it is for a series.
+    private func remaining(_ record: WatchRecord) -> String {
+        guard media.type == "series", let episode = choice?.episode, episode.season != nil,
+            episode.episode != nil
+        else { return record.timeLeft }
+        return episode.label + " · " + record.timeLeft
     }
 
     var body: some View {
         let title = title
         let resume = resume
+        let wide = widthClass == .regular && heightClass == .regular
         Button(action: play) {
-            VStack(spacing: 5) {
-                Label(title, systemImage: "play.fill").font(.headline)
-                    .contentTransition(.interpolate)
-                if let resume {
-                    HStack(spacing: 7) {
-                        Capsule().fill(.black.opacity(0.15)).frame(width: 52, height: 3)
-                            .overlay(alignment: .leading) {
-                                Capsule().fill(.black)
-                                    .frame(width: 52 * min(1, max(0.04, resume.elapsed / resume.duration)))
-                            }
-                        Text(Self.timeLeft(resume)).font(.caption.weight(.semibold).monospacedDigit())
-                            .foregroundStyle(.black.opacity(0.6))
-                    }
-                    .transition(.opacity)
-                }
-            }
+            PlayLabel(
+                title: resume.map(remaining) ?? title, progress: resume?.fractionWatched,
+                wide: wide, minWidth: wide ? 250 : 160
+            )
             .animation(reduceMotion ? nil : .smooth(duration: 0.35), value: title)
             .animation(reduceMotion ? nil : .smooth(duration: 0.35), value: resume == nil)
-            .frame(maxWidth: .infinity).frame(minHeight: 50).padding(.vertical, resume == nil ? 0 : 6)
         }
-        // The layout centres it in portrait and keeps it under the title in landscape.
-        .frame(maxWidth: 280)
         .buttonStyle(PrimaryPlayButtonStyle())
-        .accessibilityValue(resume.map(Self.timeLeft) ?? "")
+        .accessibilityLabel(title)
+        .accessibilityValue(resume.map { remaining($0) + " left" } ?? "")
         .disabled(!hasLocalMovie && (busy || choice == nil))
+    }
+}
+
+/// Adds the title to the library or takes it out, beside Play on an iPhone.
+struct DetailLibraryButton: View {
+    @Environment(AppStore.self) private var store
+    let media: MediaItem
+
+    var body: some View {
+        let saved = store.contains(media)
+        Button {
+            Haptics.play(saved ? .light : .success)
+            store.toggleLibrary(media)
+        } label: {
+            LibraryToggleSymbol(saved: saved)
+        }
+        .accessibilityLabel(saved ? "Remove from library" : "Add to library")
     }
 }
 

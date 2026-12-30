@@ -81,88 +81,95 @@ public actor ArticleCache {
         try Self.protect(directory)
     }
 
+    /// One article of a file, from the cache or downloaded. Readers after the same one share a download.
     func entry(file: NZBFile, index: Int, priority: ArticlePriority) async throws -> Entry {
         guard !stopped, file.segments.indices.contains(index) else { throw UsenetError.cancelled }
         try Task.checkCancellation()
         let key = Key(file: file.id, index: index)
-        if let entry = entries[key], resident.contains(key) {
-            touch(key)
-            return entry
+        if let entry = cached(key) { return entry }
+
+        let download = await pendingDownload(of: key, in: file, priority: priority)
+        defer { if pending[key]?.id == download.id { pending[key] = nil } }
+        let article: YEncDecodedSegment
+        do {
+            article = try await download.task.value
+        } catch let error where error is CancellationError || error is UsenetError {
+            throw error
+        } catch {
+            throw UsenetError.corrupt
         }
-        let item: Pending
+        try Task.checkCancellation()
+        guard !stopped else { throw UsenetError.cancelled }
+        // Another reader waiting on the same download may have stored it already.
+        if let entry = cached(key) { return entry }
+        return try store(article, as: key, in: file)
+    }
+
+    private func cached(_ key: Key) -> Entry? {
+        guard let entry = entries[key], resident.contains(key) else { return nil }
+        touch(key)
+        return entry
+    }
+
+    /// Joins the download of an article already on its way, hurrying it if need be, or starts one.
+    private func pendingDownload(of key: Key, in file: NZBFile, priority: ArticlePriority) async -> Pending {
         if var current = pending[key] {
             if priority.rawValue > current.priority.rawValue {
                 current.priority = priority
                 pending[key] = current
                 await source.promote(current.messageID)
             }
-            item = current
-        } else {
-            let id = file.segments[index].messageID, pendingID = UUID()
-            let task = fetchTask(key: key, pendingID: pendingID, messageID: id, priority: priority)
-            item = Pending(id: pendingID, task: task, priority: priority, messageID: id)
-            pending[key] = item
+            return current
         }
-        let decoded: YEncDecodedSegment
-        do { decoded = try await item.task.value } catch {
-            if pending[key]?.id == item.id { pending[key] = nil }
-            if error is CancellationError { throw error }
-            throw (error as? UsenetError) ?? UsenetError.corrupt
-        }
-        defer { if pending[key]?.id == item.id { pending[key] = nil } }
-        try Task.checkCancellation()
-        guard !stopped else { throw UsenetError.cancelled }
-        if let existing = entries[key], resident.contains(key) {
-            touch(key)
-            return existing
-        }
-        guard let size = decoded.header.size, size > 0, size <= 1 << 50,
-            file.segments.count == 1 || decoded.header.isMultipart,
-            decoded.header.part.map({ $0 == file.segments[index].number }) ?? true,
-            decoded.header.total.map({ $0 == file.segments.count }) ?? true
-        else {
-            pending[key] = nil
-            throw UsenetError.corrupt
-        }
-        let start = Int64(decoded.fileOffset), end = try checkedAdd(start, Int64(decoded.data.count))
-        guard end <= size else {
-            pending[key] = nil
-            throw UsenetError.corrupt
-        }
-        for existing in entries.values where existing.key.file == file.id {
-            guard existing.fileSize == size else {
-                pending[key] = nil
-                throw UsenetError.corrupt
-            }
-            if existing.key.index < index {
-                guard existing.offset + Int64(existing.length) <= start else {
-                    pending[key] = nil
-                    throw UsenetError.corrupt
-                }
-            }
-            if existing.key.index > index {
-                guard end <= existing.offset else {
-                    pending[key] = nil
-                    throw UsenetError.corrupt
-                }
-            }
-        }
-        guard index != 0 || start == 0, index != file.segments.count - 1 || end == size else {
-            pending[key] = nil
-            throw UsenetError.corrupt
-        }
+        let messageID = file.segments[key.index].messageID, id = UUID()
+        let task = fetchTask(key: key, pendingID: id, messageID: messageID, priority: priority)
+        let started = Pending(id: id, task: task, priority: priority, messageID: messageID)
+        pending[key] = started
+        return started
+    }
+
+    private func store(_ article: YEncDecodedSegment, as key: Key, in file: NZBFile) throws -> Entry {
+        let place = try place(of: article, key, in: file)
         let entry = Entry(
-            key: key, offset: start, length: decoded.data.count, fileSize: Int64(size),
-            name: decoded.header.name, url: directory.appending(path: "\(file.id)-\(index).article"))
+            key: key, offset: place.start, length: article.data.count, fileSize: place.fileSize,
+            name: article.header.name, url: directory.appending(path: "\(key.file)-\(key.index).article"))
         entries[key] = entry
         resident.insert(key)
         bytes += entry.length
         pending[key] = nil
         touch(key)
-        keep(key, decoded.data)
+        keep(key, article.data)
         if !resident.contains(key) { throw UsenetError.storage }
         evict(excluding: key)
         return entry
+    }
+
+    /// Where an article's bytes go in its file, once everything it says about itself agrees with the
+    /// NZB and with the file's other articles. Wrong bytes in the wrong place would break the video.
+    private func place(
+        of article: YEncDecodedSegment, _ key: Key, in file: NZBFile
+    ) throws -> (start: Int64, fileSize: Int64) {
+        let header = article.header
+        guard let size = header.size, size > 0, size <= 1 << 50,
+            file.segments.count == 1 || header.isMultipart,
+            header.part == nil || header.part == file.segments[key.index].number,
+            header.total == nil || header.total == file.segments.count
+        else { throw UsenetError.corrupt }
+
+        let start = Int64(article.fileOffset), end = try checkedAdd(start, Int64(article.data.count))
+        guard end <= size,
+            key.index != 0 || start == 0,
+            key.index != file.segments.count - 1 || end == size
+        else { throw UsenetError.corrupt }
+
+        for other in entries.values where other.key.file == file.id {
+            let isBefore = other.key.index < key.index, isAfter = other.key.index > key.index
+            guard other.fileSize == size,
+                !isBefore || other.offset + Int64(other.length) <= start,
+                !isAfter || end <= other.offset
+            else { throw UsenetError.corrupt }
+        }
+        return (start, Int64(size))
     }
 
     /// Downloads and decodes one article off the cache actor. If playback is waiting on it and it

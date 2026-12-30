@@ -4,7 +4,9 @@ import WidgetKit
 struct ShelfEntry: TimelineEntry {
     let date: Date
     let shelf: WidgetShelf
-    let directory: URL?
+    let images: ShelfImages
+    /// Why there is nothing to show, when Vesper's data can't be read.
+    var problem: ShelfMessage?
     /// Sample content, drawn redacted while the widget loads or in the gallery before Vesper has data.
     var isPlaceholder = false
     var relevance: TimelineEntryRelevance?
@@ -12,17 +14,37 @@ struct ShelfEntry: TimelineEntry {
     var sourceID = ShelfSource.library.id
     var artwork = ShelfArtwork.posters
 
-    func image(_ name: String?) -> UIImage? {
-        guard let directory, let name else { return nil }
-        return UIImage(contentsOfFile: directory.appending(path: name).path)
-    }
+    @MainActor func image(_ name: String?) -> UIImage? { images.image(name) }
 
     static func load(at date: Date = .now) -> ShelfEntry {
-        ShelfEntry(date: date, shelf: .load(), directory: SharedContainer.shelfDirectory)
+        let directory = SharedContainer.shelfDirectory
+        let problem: ShelfMessage? =
+            directory == nil ? .noSharedStorage : WidgetShelf.isPublished ? nil : .notOpened
+        return ShelfEntry(
+            date: date, shelf: .load(), images: ShelfImages(directory: directory), problem: problem)
     }
 
     static var placeholder: ShelfEntry {
-        ShelfEntry(date: .now, shelf: .sample, directory: nil, isPlaceholder: true)
+        ShelfEntry(
+            date: .now, shelf: .sample, images: ShelfImages(directory: nil), isPlaceholder: true)
+    }
+}
+
+/// Artwork read once and shared by a timeline's entries. iOS gives a widget little memory, and reading
+/// every picture again for each entry could go over it, which leaves the widget blank.
+@MainActor
+final class ShelfImages {
+    private let directory: URL?
+    private var loaded: [String: UIImage] = [:]
+
+    nonisolated init(directory: URL?) { self.directory = directory }
+
+    func image(_ name: String?) -> UIImage? {
+        guard let directory, let name else { return nil }
+        if let image = loaded[name] { return image }
+        let image = UIImage(contentsOfFile: directory.appending(path: name).path)
+        loaded[name] = image
+        return image
     }
 }
 
@@ -51,14 +73,13 @@ struct ShelfProvider: TimelineProvider {
     }
 
     func getTimeline(in context: Context, completion: @escaping (Timeline<ShelfEntry>) -> Void) {
-        let shelf = WidgetShelf.load()
-        let directory = SharedContainer.shelfDirectory
-        let dates = ShelfRelevance.dates(from: .now)
+        let loaded = ShelfEntry.load()
+        let dates = ShelfRelevance.dates(from: loaded.date)
         let entries = dates.enumerated().map { index, date in
             ShelfEntry(
-                date: date, shelf: shelf, directory: directory,
+                date: date, shelf: loaded.shelf, images: loaded.images, problem: loaded.problem,
                 relevance: ShelfRelevance.relevance(
-                    section.items(in: shelf), at: date,
+                    section.items(in: loaded.shelf), at: date,
                     until: index + 1 < dates.count ? dates[index + 1] : nil))
         }
         completion(Timeline(entries: entries, policy: .atEnd))
@@ -67,10 +88,10 @@ struct ShelfProvider: TimelineProvider {
 
 /// How much the widget matters right now, for Smart Stack rotation.
 enum ShelfRelevance {
-    /// Now, then each midnight (day labels change), evening start and late night for two days.
+    /// Now, then each midnight (day labels change), evening start and late night, today and tomorrow.
     static func dates(from now: Date, calendar: Calendar = .current) -> [Date] {
         let start = calendar.startOfDay(for: now)
-        let boundaries = (0...2).flatMap { day -> [Date] in
+        let boundaries = (0...1).flatMap { day -> [Date] in
             guard let base = calendar.date(byAdding: .day, value: day, to: start) else { return [] }
             return [0, 18, 23].compactMap { calendar.date(bySettingHour: $0, minute: 0, second: 0, of: base) }
         }
@@ -133,7 +154,8 @@ extension WidgetShelf {
         func item(_ index: Int) -> Item {
             Item(
                 id: "sample-\(index)", type: "series", title: "Title of the Show",
-                subtitle: "S1 · E\(index) · Episode", episodeLabel: "S1 · E\(index)", season: 1,
+                subtitle: "S1 · E\(index) · Episode", episodeLabel: "S1 · E\(index)",
+                caption: "S1 · E\(index)", season: 1,
                 episode: index,
                 progress: 0.35, key: "series:sample-\(index)")
         }

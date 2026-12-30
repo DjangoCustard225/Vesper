@@ -13,6 +13,7 @@ struct SearchView: View {
     @State private var recent = AppPreferenceStorage.recentSearches()
     @Environment(\.horizontalSizeClass) private var sizeClass
     @State private var selectedDetail: MediaItem?
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     /// `initialQuery` is searched for straight away, from a Siri or Shortcuts request.
     init(initialQuery: String = "") {
@@ -25,18 +26,24 @@ struct SearchView: View {
         ContentRequestID(input: trimmed, context: store.contentContext)
     }
 
-    private var filtered: [MediaItem] { model.items.filter { filter == "all" || $0.type == filter } }
+    private var filtered: [MediaItem] {
+        filter == "all" ? model.items : model.items.filter { $0.type == filter }
+    }
 
     var body: some View {
         ScrollView { searchResults }
+            .measuresScrolling("Search")
             .scrollDismissesKeyboard(.interactively)
             .appBackground().navigationTitle("Search").toolbarTitleDisplayMode(.inlineLarge)
             .searchable(
                 text: $query, isPresented: $searching,
-                // On a phone iOS would otherwise hide the field until the page is pulled down.
-                placement: sizeClass == .compact ? .navigationBarDrawer(displayMode: .always) : .automatic,
+                // iOS would otherwise hide the field, on a phone until the page is pulled down and on an
+                // iPad behind a second search button.
+                placement: .navigationBarDrawer(displayMode: .always),
                 prompt: "Shows and Movies"
             )
+            // On an iPad the field would cover the tab bar, with no button to leave the search.
+            .searchPresentationToolbarBehavior(sizeClass == .regular ? .avoidHidingContent : .automatic)
             .textInputAutocapitalization(.words).autocorrectionDisabled()
             .onChange(of: recent) { _, recent in AppPreferenceStorage.save(recent) }
             .navigationDestination(item: $selectedDetail) {
@@ -50,6 +57,21 @@ struct SearchView: View {
                 filter = "all"
                 Task { await model.search(trimmed, using: providers(for: trimmed)) }
             }
+            // Asked again once the network is back after failing. Results already here stay.
+            .onChange(of: hasFailed ? NetworkRecovery.shared.revision : 0) { previous, revision in
+                guard previous != 0, revision != 0 else { return }
+                if model.pageError != nil {
+                    requestNextPage(afterFailure: true)
+                } else if model.items.isEmpty {
+                    searchAgain()
+                }
+            }
+    }
+
+    private var hasFailed: Bool { model.pageError != nil || !model.failures.isEmpty }
+
+    private func searchAgain() {
+        Task { await model.search(trimmed, using: providers(for: trimmed), debounce: .zero) }
     }
 
     /// TMDB or an add-on with a search catalog. Without either, say so instead of failing every search.
@@ -58,51 +80,64 @@ struct SearchView: View {
             || store.enabledAddons.contains { $0.manifest.catalogs.contains { $0.supports("search") } }
     }
 
+    private enum Showing { case notSetUp, recent, home, results }
+
+    private var showing: Showing {
+        if !canSearch { return .notSetUp }
+        guard trimmed.isEmpty else { return .results }
+        return searching && !recent.items.isEmpty ? .recent : .home
+    }
+
+    /// One fades into the other, lying over each other meanwhile.
     private var searchResults: some View {
-        VStack(spacing: 24) {
-            if !canSearch {
+        let showing = showing
+        return ZStack(alignment: .top) {
+            switch showing {
+            case .notSetUp:
                 ContentUnavailableView(
                     "Search isn’t set up", systemImage: "magnifyingglass",
                     description: Text("Connect TMDB in Settings, or install an add-on that can search."))
-            } else if trimmed.isEmpty, searching, !recent.items.isEmpty {
-                RecentSearchesList(recent: $recent, open: open)
-            } else if trimmed.isEmpty {
-                if store.tmdbCredential != nil { SearchHome(model: home) }
-            } else {
-                // Only worth choosing between when there is some of each.
-                if Set(model.items.map(\.type)).isSuperset(of: ["movie", "series"]) {
-                    MediaTypePicker(selection: $filter)
-                }
-                if model.loading || (filtered.isEmpty && model.searchingProviders) {
-                    if filtered.isEmpty { SkeletonGrid() } else { ProgressView().padding(.vertical, 20) }
-                }
+            case .recent: RecentSearchesList(recent: $recent, open: open).transition(.opacity)
+            case .home: if store.tmdbCredential != nil { SearchHome(model: home).transition(.opacity) }
+            case .results: results.transition(.opacity)
+            }
+        }
+        .padding(20).frame(maxWidth: .infinity)
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.2), value: showing)
+    }
+
+    /// Also in the moment before a search has begun, so it doesn't open on "no results".
+    private var isSearching: Bool { model.loading || model.searchingProviders || model.query != trimmed }
+
+    private var results: some View {
+        let filtered = filtered
+        return VStack(spacing: 24) {
+            // Only worth choosing between when there is some of each.
+            if Set(model.items.map(\.type)).isSuperset(of: ["movie", "series"]) {
+                MediaTypePicker(selection: $filter)
+            }
+            if model.loading, !filtered.isEmpty { ProgressView().padding(.vertical, 20) }
+            LoadingSwap(isLoading: filtered.isEmpty && isSearching) {
                 if !filtered.isEmpty {
-                    MediaGrid(
-                        items: filtered, onNearEnd: requestNextPage,
-                        onSelect: { item in
-                            open(item)
-                        }
-                    )
-                    // The top results are the likeliest to be opened.
-                    .preparesTitlePages(Array(filtered.prefix(4)))
-                }
-                if !model.loading && !model.searchingProviders && filtered.isEmpty && !model.hasMore {
+                    MediaGrid(items: filtered, onNearEnd: requestNextPage, onSelect: { open($0) })
+                        .equatable()
+                        // The top results are the likeliest to be opened.
+                        .preparesTitlePages(Array(filtered.prefix(4)))
+                } else if !model.hasMore, !hasFailed {
                     ContentUnavailableView.search(text: trimmed)
                 }
-                if model.loadingMore { ProgressView() }
-                if model.hasMore && !model.loading && !model.loadingMore && model.pageError == nil {
-                    AutoPaginationTrigger(load: requestNextPage).id("\(searchKey):\(model.page):\(filter)")
-                }
-                if let pageError = model.pageError {
-                    ErrorNotice(message: pageError) { Task { await model.loadMore() } }
-                }
-                ForEach(model.failures, id: \.self) {
-                    ErrorNotice(message: $0) {
-                        Task { await model.search(trimmed, using: providers(for: trimmed), debounce: .zero) }
-                    }
-                }
+            } placeholder: {
+                SkeletonGrid()
             }
-        }.padding(20).frame(maxWidth: 1100).frame(maxWidth: .infinity)
+            if model.loadingMore { ProgressView() }
+            if model.hasMore && !model.loading && !model.loadingMore && model.pageError == nil {
+                AutoPaginationTrigger(load: requestNextPage).id("\(searchKey):\(model.page):\(filter)")
+            }
+            if let pageError = model.pageError {
+                ErrorNotice(message: pageError) { requestNextPage(afterFailure: true) }
+            }
+            ForEach(model.failures, id: \.self) { ErrorNotice(message: $0, retry: searchAgain) }
+        }
     }
 
     private func providers(for term: String) -> SearchProviders {
@@ -140,8 +175,11 @@ struct SearchView: View {
         }
     }
 
-    private func requestNextPage() {
-        guard model.hasMore, !model.loading, !model.loadingMore, model.pageError == nil else { return }
+    private func requestNextPage() { requestNextPage(afterFailure: false) }
+
+    private func requestNextPage(afterFailure: Bool) {
+        guard model.hasMore, !model.loading, !model.loadingMore, afterFailure || model.pageError == nil
+        else { return }
         Task { await model.loadMore() }
     }
 }

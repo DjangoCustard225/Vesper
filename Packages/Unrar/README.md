@@ -24,10 +24,11 @@ Swift library wraps unrar C++ library provided by [rarlib](https://www.rarlab.co
 ```swift
 import Unrar
 
-let archive = try Archive(path: "/path/to/archive.rar")
-let comment = try archive.comment()
+let archive = try Archive(fileURL: URL(filePath: "/path/to/archive.rar"))
 let entries = try archive.entries()
-let extractedData = try archive.extract(entries[0])
+try archive.extract(entries[0]) { data, progress in
+    // Each piece as it is unpacked.
+}
 ```
 
 ## Installation

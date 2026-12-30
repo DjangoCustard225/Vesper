@@ -138,6 +138,7 @@ public actor UsenetHTTPServer {
         }
     }
 
+    /// Answers one request from the player.
     private func handle(_ id: UUID, peer: NetworkWire) async {
         defer {
             peer.close()
@@ -145,82 +146,110 @@ public actor UsenetHTTPServer {
             tasks[id] = nil
             arrivals.removeAll { $0 == id }
         }
-        var started = false
-        var readingSource = false
+        var reply = Reply()
         do {
             let request = try LocalHTTPRequest(try await headers(peer))
-            guard let video, let session, request.path == path,
-                request.headers["host"] == "127.0.0.1:\(port)",
-                request.headers["content-length"].map({ $0 == "0" }) ?? true
-            else {
-                try await peer.send(
-                    Data("HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".utf8))
+            guard let video, let session, isForUs(request) else {
+                try await send("HTTP/1.1 404 Not Found", to: peer)
                 return
             }
-            let range: HTTPByteRange
-            do { range = try HTTPByteRange.resolve(request.headers["range"], size: video.length) } catch {
-                try await peer.send(
-                    Data(
-                        "HTTP/1.1 416 Range Not Satisfiable\r\nContent-Range: bytes */\(video.length)\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
-                            .utf8))
+            guard let range = try? HTTPByteRange.resolve(request.headers["range"], size: video.length) else {
+                try await send(
+                    "HTTP/1.1 416 Range Not Satisfiable\r\nContent-Range: bytes */\(video.length)", to: peer)
                 return
             }
-            var cursor = range.start
-            var first = Data()
-            if request.method == "GET" {
-                readingSource = true
-                first = try await session.read(
-                    video: video, offset: cursor, count: Int(min(256 * 1024, range.count)))
-            }
-            readingSource = false
-            let partial = request.headers["range"] != nil
-            var response =
-                "HTTP/1.1 \(partial ? "206 Partial Content" : "200 OK")\r\nContent-Type: \(video.mimeType)\r\nAccept-Ranges: bytes\r\nContent-Length: \(range.count)\r\nCache-Control: no-store\r\nConnection: close\r\n"
-            if partial { response += "Content-Range: bytes \(range.start)-\(range.end)/\(video.length)\r\n" }
-            response += "\r\n"
-            try await peer.send(Data(response.utf8))
-            started = true
-            if request.method == "HEAD" { return }
-            try await peer.send(first)
-            cursor += Int64(first.count)
-            // Read the next chunk while the current one is being sent, so the player's socket and
-            // the article cache work at the same time. Later chunks are larger than the first,
-            // which stays small so the response starts quickly.
-            let end = range.end
-            func read(_ offset: Int64) -> Task<Data, Error> {
-                Task {
-                    try await session.read(
-                        video: video, offset: offset, count: Int(min(1024 * 1024, end - offset + 1)))
-                }
-            }
-            var upcoming = cursor <= end ? read(cursor) : nil
-            defer { upcoming?.cancel() }
-            while let current = upcoming {
-                try Task.checkCancellation()
-                readingSource = true
-                let data = try await withTaskCancellationHandler {
-                    try await current.value
-                } onCancel: {
-                    current.cancel()
-                }
-                readingSource = false
-                cursor += Int64(data.count)
-                upcoming = cursor <= end ? read(cursor) : nil
-                try await peer.send(data)
-            }
+            try await answer(request, with: video, range, from: session, to: peer, reply: &reply)
         } catch {
-            if readingSource, !Task.isCancelled, peers[id] != nil,
+            if reply.isReadingVideo, !Task.isCancelled, peers[id] != nil,
                 let error = error as? UsenetError,
                 [.missingArticle, .corrupt, .storage, .authentication, .timeout].contains(error)
             {
                 onFailure?(error)
             }
-            if !started {
-                try? await peer.send(
-                    Data(
-                        "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
-                            .utf8))
+            if !reply.hasStarted { try? await send("HTTP/1.1 503 Service Unavailable", to: peer) }
+        }
+    }
+
+    /// How far an answer got, to tell the video failing from the player hanging up.
+    private struct Reply {
+        var hasStarted = false
+        var isReadingVideo = false
+    }
+
+    private func isForUs(_ request: LocalHTTPRequest) -> Bool {
+        let length = request.headers["content-length"]
+        return request.path == path && request.headers["host"] == "127.0.0.1:\(port)"
+            && (length == nil || length == "0")
+    }
+
+    /// Sends an answer that has no content.
+    private func send(_ status: String, to peer: NetworkWire) async throws {
+        try await peer.send(Data("\(status)\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".utf8))
+    }
+
+    private func answer(
+        _ request: LocalHTTPRequest, with video: UsenetVideo, _ range: HTTPByteRange,
+        from session: UsenetSession, to peer: NetworkWire, reply: inout Reply
+    ) async throws {
+        // Read before answering, so a video that can't be read is an error and not an empty film. The
+        // first piece is small, so the answer starts quickly.
+        var first = Data()
+        if request.method == "GET" {
+            reply.isReadingVideo = true
+            first = try await session.read(
+                video: video, offset: range.start, count: Int(min(256 * 1024, range.count)))
+            reply.isReadingVideo = false
+        }
+        let isPartial = request.headers["range"] != nil
+        try await peer.send(Self.responseHead(for: video, range, isPartial: isPartial))
+        reply.hasStarted = true
+        if request.method == "HEAD" { return }
+        try await peer.send(first)
+        try await stream(
+            video, from: range.start + Int64(first.count), through: range.end, of: session, to: peer,
+            reply: &reply)
+    }
+
+    private static func responseHead(for video: UsenetVideo, _ range: HTTPByteRange, isPartial: Bool) -> Data
+    {
+        var lines = [
+            "HTTP/1.1 " + (isPartial ? "206 Partial Content" : "200 OK"),
+            "Content-Type: \(video.mimeType)",
+            "Accept-Ranges: bytes",
+            "Content-Length: \(range.count)",
+            "Cache-Control: no-store",
+            "Connection: close",
+        ]
+        if isPartial { lines.append("Content-Range: bytes \(range.start)-\(range.end)/\(video.length)") }
+        return Data((lines.joined(separator: "\r\n") + "\r\n\r\n").utf8)
+    }
+
+    /// Reads each piece while the one before it is being sent, so the player and the article cache
+    /// work at the same time.
+    private func stream(
+        _ video: UsenetVideo, from start: Int64, through end: Int64, of session: UsenetSession,
+        to peer: NetworkWire, reply: inout Reply
+    ) async throws {
+        func read(_ offset: Int64) -> Task<Data, Error>? {
+            guard offset <= end else { return nil }
+            let count = Int(min(1024 * 1024, end - offset + 1))
+            return Task { try await session.read(video: video, offset: offset, count: count) }
+        }
+        var cursor = start
+        var upcoming = read(cursor)
+        defer { upcoming?.cancel() }
+        while let current = upcoming {
+            try Task.checkCancellation()
+            reply.isReadingVideo = true
+            let data = try await withTaskCancellationHandler {
+                try await current.value
+            } onCancel: {
+                current.cancel()
             }
+            reply.isReadingVideo = false
+            cursor += Int64(data.count)
+            upcoming = read(cursor)
+            try await peer.send(data)
         }
     }
 

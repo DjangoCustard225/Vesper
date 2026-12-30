@@ -1,5 +1,4 @@
-import CryptoKit
-import Foundation
+import UIKit
 import VesperCore
 import WidgetKit
 
@@ -9,21 +8,19 @@ import WidgetKit
 final class WidgetPublisher {
     static let shared = WidgetPublisher()
 
-    static let continueWatchingLimit = 6
-    static let upNextLimit = 6
-    static let shelfLimit = 12
-    static let catalogLimit = 4
-    /// Backdrops are only drawn for the first items of a poster shelf.
-    static let shelfBackdropLimit = 6
-
     private var scheduled: Task<Void, Never>?
     /// When the scheduled publish runs; nil once it has started or none is waiting.
     private var scheduledFire: ContinuousClock.Instant?
     /// The publish in progress. Each one waits for the one before.
     private var running: Task<Void, Never>?
+    /// What the widgets show now, and whether all of its artwork is saved.
     private var published: WidgetShelf?
+    private var artworkComplete = false
     private let upNextFeed = UpNextFeedController()
     private var upNextRequest: UpNextRequest?
+    /// Logos and title-free backdrops by title, found with these metadata settings.
+    private var looks: [String: WidgetLook] = [:]
+    private var looksRevision: String?
 
     private struct UpNextRequest {
         let seeds: [UpNext.Seed]
@@ -35,12 +32,6 @@ final class WidgetPublisher {
             seeds == other.seeds && context == other.context
                 && other.loaded.timeIntervalSince(loaded) < 6 * 3600
         }
-    }
-
-    private struct ArtworkJob: Sendable {
-        let file: String
-        let url: URL
-        let size: ArtworkDecodeSize?
     }
 
     private init() {}
@@ -61,10 +52,11 @@ final class WidgetPublisher {
         return task
     }
 
-    /// For playback checkpoints, which arrive every 15 seconds. A publish already waiting is kept, so
-    /// the widgets refresh at most once a minute while a video plays; leaving the app publishes at once.
+    /// For playback checkpoints, which arrive every 15 seconds. With Vesper on screen nobody sees the
+    /// widgets, and leaving the app publishes at once. While a video goes on in Picture in Picture they
+    /// refresh at most once a minute, as a publish already waiting is kept.
     func scheduleProgress(store: AppStore) {
-        guard scheduledFire == nil else { return }
+        guard scheduledFire == nil, UIApplication.shared.applicationState != .active else { return }
         schedule(store: store, delay: .seconds(60))
     }
 
@@ -85,6 +77,8 @@ final class WidgetPublisher {
         }
     }
 
+    /// Saves the titles at once, then again when Up Next and artwork have loaded. Waiting for those
+    /// first left the widgets empty whenever Vesper was closed before everything had downloaded.
     private func write(store: AppStore, refreshUpNext: Bool) async {
         guard let directory = SharedContainer.shelfDirectory else { return }
         // Publishing before saved data is read would empty the widgets.
@@ -96,120 +90,100 @@ final class WidgetPublisher {
         } else {
             previous = await Task.detached(priority: .utility) { WidgetShelf.load() }.value
         }
-        let upNext = await upNextItems(store: store, force: refreshUpNext)
+
+        if looksRevision == nil {
+            looks = WidgetLook.saved(in: previous)
+            looksRevision = store.metadataConfigurationRevision
+        }
+
+        var contents = WidgetShelfContents(store: store, upNext: nil, previous: previous, looks: looks)
+        guard await save(contents.shelf) else { return }
+        let loaded = await upNextItems(store: store, force: refreshUpNext)
+        // Offline, the episodes already shown are kept.
+        let upNext = loaded.isEmpty && !store.downloads.networkAvailable ? nil : loaded
         guard !Task.isCancelled else { return }
-
-        var jobs: [String: ArtworkJob] = [:]
-        func artwork(_ source: String?, wide: Bool) -> String? {
-            guard let source, let url = URL(string: source) else { return nil }
-            let digest = SHA256.hash(data: Data((source + (wide ? "|wide" : "|poster")).utf8))
-            let file = digest.prefix(12).map { String(format: "%02x", $0) }.joined() + ".jpg"
-            jobs[file] = ArtworkJob(
-                file: file, url: url,
-                size: wide
-                    ? ArtworkDecodeSize(width: 360, height: 203, scale: 2)
-                    : ArtworkDecodeSize(width: 120, height: 180, scale: 2))
-            return file
-        }
-
-        func item(_ media: MediaItem, backdrop: Bool, poster: Bool) -> WidgetShelf.Item {
-            WidgetShelf.Item(
-                id: media.id, type: media.type, title: media.name,
-                backdropImage: backdrop ? artwork(media.background ?? media.poster, wide: true) : nil,
-                posterImage: poster ? artwork(media.poster, wide: false) : nil,
-                posterURL: media.poster, key: media.key)
-        }
-
-        func shelf(_ items: [MediaItem]) -> [WidgetShelf.Item] {
-            items.prefix(Self.shelfLimit).enumerated().map { index, media in
-                item(media, backdrop: index < Self.shelfBackdropLimit, poster: true)
-            }
-        }
-
-        let continuing =
-            store.showContinueWatching
-            ? Array(store.continueWatching.prefix(Self.continueWatchingLimit)) : []
-        let presentation = store.catalogPresentation
-        let rows = presentation.rows.filter { !$0.items.isEmpty }.prefix(Self.catalogLimit)
-        // Home catalogs only load in the foreground, so until they do the last ones are kept,
-        // unless no catalogs are enabled at all.
-        let keepCatalogs = rows.isEmpty && !presentation.availableCatalogs.isEmpty
-        let shelf = WidgetShelf(
-            continueWatching: continuing.map { record in
-                var value = item(record.media, backdrop: true, poster: true)
-                let episode = record.episodeKey?.split(separator: ":").compactMap { Int($0) }
-                if let episode, episode.count == 2 {
-                    value.season = episode[0]
-                    value.episode = episode[1]
-                    value.episodeLabel = "S\(episode[0]) · E\(episode[1])"
-                }
-                value.subtitle = Self.subtitle(record, label: value.episodeLabel)
-                value.progress = record.duration > 0 ? min(1, record.elapsed / record.duration) : nil
-                value.updatedAt = record.updatedAt
-                return value
-            },
-            upNext: upNext.map { next in
-                var value = item(next.media, backdrop: true, poster: true)
-                value.season = next.episode.season
-                value.episode = next.episode.episode
-                value.episodeLabel = next.episode.season == nil ? nil : next.episode.label
-                value.subtitle = [value.episodeLabel, next.episode.title ?? next.episode.name]
-                    .compactMap { $0 }.joined(separator: " · ")
-                value.released = UpNext.releaseDate(of: next.episode)
-                value.updatedAt =
-                    store.watchProgress.records.filter { $0.media.isSameTitle(as: next.media) }
-                    .map(\.updatedAt).max()
-                return value
-            },
-            library: shelf(store.library.items),
-            catalogs: keepCatalogs
-                ? previous.catalogs
-                : rows.map { WidgetShelf.Catalog(id: $0.id, title: $0.title, items: shelf($0.items)) })
-        guard shelf != published else { return }
+        await loadLooks(
+            store.continueWatching.prefix(WidgetShelfContents.continueWatchingLimit).map(\.media)
+                + loaded.map(\.media), store: store)
+        guard !Task.isCancelled else { return }
+        contents = WidgetShelfContents(store: store, upNext: upNext, previous: previous, looks: looks)
+        guard await save(contents.shelf), !artworkComplete else { return }
 
         // File work runs off the main actor.
-        let candidates = Array(jobs.values)
+        let jobs = contents.artwork
         let missing = await Task.detached(priority: .utility) {
-            try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-            return candidates.filter {
+            jobs.values.filter {
                 !FileManager.default.fileExists(atPath: directory.appending(path: $0.file).path)
             }
         }.value
-        let complete = await Self.download(missing, into: directory)
+        let saved = await Self.download(missing, into: directory)
+        if saved > 0 { reload() }
         guard !Task.isCancelled else { return }
-        let keep = Set(jobs.keys).union([WidgetShelf.fileName])
-        let saved = await Task.detached(priority: .utility) { () -> Bool in
-            do { try shelf.save() } catch { return false }
+        // Artwork that failed to load is retried on the next publish.
+        artworkComplete = saved == missing.count
+        // Offline, Up Next is carried over from the last shelf, with pictures that have no job here.
+        let carried = contents.shelf.upNext.flatMap { [$0.backdropImage, $0.posterImage, $0.logoImage] }
+        let keep = Set(jobs.keys).union(carried.compactMap { $0 }).union([WidgetShelf.fileName])
+        await Task.detached(priority: .utility) {
             // Remove artwork no longer shown, and files from older versions.
             for name in (try? FileManager.default.contentsOfDirectory(atPath: directory.path)) ?? []
             where !keep.contains(name) {
                 try? FileManager.default.removeItem(at: directory.appending(path: name))
             }
-            return true
         }.value
-        guard saved, !Task.isCancelled else { return }
-        // Artwork that failed to load is retried on the next publish.
-        published = complete ? shelf : nil
+    }
+
+    /// Finds the logo and title-free backdrop of each title that has none yet.
+    private func loadLooks(_ titles: [MediaItem], store: AppStore) async {
+        let revision = store.metadataConfigurationRevision
+        if looksRevision != revision {
+            looks = [:]
+            looksRevision = revision
+        }
+        let missing = titles.filter { looks[$0.key] == nil }
+        await ConcurrentWork.run(
+            missing, limit: 3, operation: { try? await store.enrichedMetadata(for: $0) }
+        ) { index, details in
+            // One that couldn't be loaded is asked for again on the next publish.
+            guard let details, revision == store.metadataConfigurationRevision else { return }
+            looks[missing[index].key] = WidgetLook(
+                logoURL: details.titleLogoURL, backdropURL: details.textlessBackdropURL)
+        }
+    }
+
+    /// Saves the shelf and reloads the widgets when it changed. False when it couldn't be saved.
+    private func save(_ shelf: WidgetShelf) async -> Bool {
+        guard shelf != published else { return true }
+        let saved = await Task.detached(priority: .utility) { (try? shelf.save()) != nil }.value
+        guard saved else { return false }
+        published = shelf
+        artworkComplete = false
+        reload()
+        return !Task.isCancelled
+    }
+
+    private func reload() {
         WidgetCenter.shared.reloadAllTimelines()
         ControlCenter.shared.reloadAllControls()
     }
 
     private func upNextItems(store: AppStore, force: Bool) async -> [UpNextFeedController.Item] {
         let request = UpNextRequest(
-            seeds: Array(store.upNextSeeds.prefix(Self.upNextLimit)),
+            seeds: UpNext.first(WidgetShelfContents.upNextLimit, of: store.upNextSeeds),
             context: store.metadataConfigurationRevision + store.addonRevision.uuidString, loaded: .now)
         if !force, let upNextRequest, upNextRequest.matches(request) { return upNextFeed.items }
         await upNextFeed.load(request.seeds, context: request.context) { seed in
             try await store.upNextItem(for: seed)
         }
-        if !Task.isCancelled { upNextRequest = request }
+        if !Task.isCancelled, store.downloads.networkAvailable { upNextRequest = request }
         return upNextFeed.items
     }
 
-    private nonisolated static func download(_ jobs: [ArtworkJob], into directory: URL) async -> Bool {
+    /// Returns how many were saved.
+    private nonisolated static func download(_ jobs: [WidgetArtworkJob], into directory: URL) async -> Int {
         await withTaskGroup(of: Bool.self) { group in
             var next = 0
-            var complete = true
+            var saved = 0
             // A few at a time, so a large first publish doesn't crowd out the app's own artwork.
             while next < min(4, jobs.count) {
                 let job = jobs[next]
@@ -217,40 +191,23 @@ final class WidgetPublisher {
                 next += 1
             }
             for await succeeded in group {
-                complete = complete && succeeded
-                if next < jobs.count {
+                if succeeded { saved += 1 }
+                if next < jobs.count, !Task.isCancelled {
                     let job = jobs[next]
                     group.addTask { await fetch(job, into: directory) }
                     next += 1
                 }
             }
-            return complete
+            return saved
         }
     }
 
-    private nonisolated static func fetch(_ job: ArtworkJob, into directory: URL) async -> Bool {
+    private nonisolated static func fetch(_ job: WidgetArtworkJob, into directory: URL) async -> Bool {
         guard
             let image = try? await ArtworkPipeline.shared.image(
                 for: job.url, size: job.size, priority: .prefetch),
-            let data = image.jpegData(compressionQuality: 0.8)
+            let data = job.isTransparent ? image.pngData() : image.jpegData(compressionQuality: 0.8)
         else { return false }
         return (try? data.write(to: directory.appending(path: job.file), options: .atomic)) != nil
-    }
-
-    /// Episode title for shows, time left for movies.
-    private static func subtitle(_ record: WatchRecord, label: String?) -> String? {
-        guard let label else { return record.media.type == "movie" ? remaining(record) : record.subtitle }
-        // Older records store the label in front of the episode title.
-        var title = record.subtitle ?? ""
-        if title.hasPrefix(label) { title = String(title.dropFirst(label.count)) }
-        title = title.trimmingCharacters(in: CharacterSet(charactersIn: " ·"))
-        return title.isEmpty ? label : label + " · " + title
-    }
-
-    private static func remaining(_ record: WatchRecord) -> String? {
-        let seconds = record.duration - record.elapsed
-        guard record.duration > 0, seconds >= 60 else { return nil }
-        let minutes = Int(seconds / 60)
-        return (minutes >= 60 ? "\(minutes / 60)h \(minutes % 60)m" : "\(minutes)m") + " left"
     }
 }

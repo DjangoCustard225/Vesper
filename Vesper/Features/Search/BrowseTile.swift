@@ -10,6 +10,8 @@ struct BrowseTile: View {
     /// Nil keeps the picture's own colours.
     let tint: BrowseTint?
     @Environment(\.displayScale) private var displayScale
+    @Environment(\.posterWidth) private var posterWidth
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var picture: UIImage?
     private let shape = RoundedRectangle(cornerRadius: 14, style: .continuous)
 
@@ -33,12 +35,11 @@ struct BrowseTile: View {
             .overlay(alignment: .bottomLeading) {
                 Text(name).font(.title3.weight(.semibold)).foregroundStyle(.white)
                     .lineLimit(lines).minimumScaleFactor(0.6).multilineTextAlignment(.leading)
-                    .shadow(color: .black.opacity(0.3), radius: 4, y: 1)
                     .padding(.horizontal, 9).padding(.bottom, 11)
             }
             .clipShape(shape)
             .overlay { shape.strokeBorder(.white.opacity(0.18), lineWidth: 0.5) }
-            .contentShape(shape)
+            .contentShape(shape).pointerLift()
             .task(id: artwork) { await load() }
     }
 
@@ -57,9 +58,10 @@ struct BrowseTile: View {
 
     private func load() async {
         guard let url = artwork.flatMap(URL.init(string:)) else { return }
-        let size = ArtworkDecodeSize(width: 130, height: 195, scale: displayScale)
+        let size = ArtworkDecodeSize(
+            width: posterWidth * 1.3, height: posterWidth * 1.95, scale: displayScale)
         guard let toned = await BrowseTileArtwork.picture(url, size: size, tint: tint), !Task.isCancelled
         else { return }
-        withAnimation(.easeOut(duration: 0.3)) { picture = toned }
+        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.3)) { picture = toned }
     }
 }

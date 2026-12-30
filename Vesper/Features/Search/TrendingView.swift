@@ -3,32 +3,52 @@ import VesperCore
 
 /// Today's ten most popular titles as large ranked cards, behind the search page's first tile.
 struct TrendingView: View {
+    @Environment(AppStore.self) private var store
     let model: SearchHomeModel
+    @Environment(\.horizontalSizeClass) private var sizeClass
+
+    /// Two even columns on a wide window, so ten titles never leave one alone on the last row.
+    private var columns: [GridItem] {
+        Array(repeating: GridItem(.flexible(), spacing: 16), count: sizeClass == .regular ? 2 : 1)
+    }
+
+    private var showsFailure: Bool { model.failed && !model.loadingTrending }
 
     var body: some View {
         ScrollView {
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: 300, maximum: 520), spacing: 16)], spacing: 16) {
-                if model.trending.isEmpty, !model.failed {
+            LazyVGrid(columns: columns, spacing: 16) {
+                if model.trending.isEmpty, !showsFailure {
                     ForEach(0..<4, id: \.self) { _ in
                         Rectangle().fill(Design.skeleton).modifier(TrendingCardFrame()).skeletonPulse()
                     }
                 }
                 ForEach(Array(model.trending.enumerated()), id: \.element.key) { index, item in
                     NavigationLink {
-                        DetailView(item: item)
+                        TitlePage(item: item)
                     } label: {
                         TrendingCard(item: item, rank: index + 1)
                     }
-                    .buttonStyle(.plain).hoverEffect(.lift)
+                    .buttonStyle(.menuCard).pointerLift()
                     .modifier(MediaContextMenu(item: item))
                 }
             }
-            .padding(20).frame(maxWidth: 1100).frame(maxWidth: .infinity)
-            if model.failed {
-                ContentUnavailableView("Trending isn’t available right now", systemImage: "wifi.slash")
+            .padding(20).frame(maxWidth: .infinity)
+            if showsFailure {
+                ContentUnavailableView {
+                    Label("Trending isn’t available right now", systemImage: "wifi.slash")
+                } actions: {
+                    Button("Try Again") { Task { await model.loadTrending(from: store) } }
+                        .buttonStyle(.glass)
+                }
             }
         }
+        // Asked again once the network is back after failing.
+        .task(id: model.failed ? NetworkRecovery.shared.revision : 0) {
+            await model.loadTrending(from: store)
+        }
+        .measuresScrolling("Trending")
         .appBackground().navigationTitle("Trending Today")
+        .navigationBarTitleDisplayMode(.inline)
     }
 }
 
@@ -49,7 +69,16 @@ private struct TrendingCard: View {
     @Environment(AppStore.self) private var store
     let item: MediaItem
     let rank: Int
-    @State private var presentation: HeroPresentation?
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var prepared: CardPresentation?
+
+    init(item: MediaItem, rank: Int) {
+        self.item = item
+        self.rank = rank
+        _prepared = State(initialValue: CardPresentation.last(for: item))
+    }
+
+    private var presentation: HeroPresentation? { prepared?.presentation }
 
     /// "Movie · 2026 · Adventure"
     private var facts: String {
@@ -97,22 +126,22 @@ private struct TrendingCard: View {
         .modifier(TrendingCardFrame())
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("Number \(rank), \(item.name)").accessibilityValue(facts)
-        .task(id: item.key + store.metadataConfigurationRevision) {
-            let revision = store.metadataConfigurationRevision
-            let prepared = await HeroPresentation.prepare(item, store: store, textlessBackdrop: true)
-            guard !Task.isCancelled, revision == store.metadataConfigurationRevision else { return }
-            withAnimation(.easeOut(duration: 0.25)) { presentation = prepared }
+        .task(id: CardPresentation.request(for: item, store: store)) {
+            guard let next = await CardPresentation.next(after: prepared, for: item, store: store) else {
+                return
+            }
+            withAnimation(reduceMotion ? nil : .easeOut(duration: 0.25)) { prepared = next }
         }
     }
 
     @ViewBuilder private var title: some View {
         if let image = presentation?.titleImage {
             image.resizable().scaledToFit().frame(maxWidth: 220, maxHeight: 74, alignment: .bottomLeading)
-                .shadow(color: .black.opacity(0.4), radius: 4, y: 2)
+                .bakedShadow(color: .black.opacity(0.4), radius: 4, y: 2)
         } else {
             Text(item.name).font(.title2.weight(.heavy)).lineLimit(2).minimumScaleFactor(0.7)
                 .multilineTextAlignment(.leading).foregroundStyle(.white)
-                .shadow(color: .black.opacity(0.65), radius: 6, y: 2)
+                .bakedShadow(color: .black.opacity(0.65), radius: 6, y: 2)
         }
     }
 }

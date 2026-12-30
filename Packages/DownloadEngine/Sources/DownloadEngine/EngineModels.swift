@@ -89,6 +89,8 @@ public enum EngineEvent: Sendable {
     case fileCompleted(fileID: String, url: URL, missingSegments: Int)
     /// Aggregate progress tick (throttled by the engine).
     case progress(downloadedBytes: Int, bytesPerSecond: Int, activeConnections: Int)
+    /// The connection was lost and the job waits for it to come back, or (false) it is back.
+    case waitingForConnection(Bool)
     /// Terminal: the job finished (all files resolved), was cancelled, or failed to start.
     case finished(EngineResult)
 }

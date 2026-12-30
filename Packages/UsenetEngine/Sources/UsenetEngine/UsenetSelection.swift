@@ -1,77 +1,35 @@
 import Foundation
 
-public struct UsenetEpisodeTarget: Sendable {
-    public let season: Int
-    public let episode: Int
-    public let airDate: String?
-    public init(season: Int, episode: Int, airDate: String? = nil) {
-        self.season = season
-        self.episode = episode
-        self.airDate = airDate
-    }
-
-    public func matches(_ video: UsenetVideo) -> Bool {
-        guard season >= 0, episode > 0, video.name.utf8.count <= 4096 else { return false }
-        let name = (video.name as NSString).lastPathComponent
-        if name.range(of: #"(?i)(?:^|[ ._-])(?:sample|proof)(?:[ ._-]|$)"#, options: .regularExpression)
-            != nil
-        {
-            return false
+/// Picks a video by the hints a stream add-on gives: its place in the release, or a file name pattern.
+public enum UsenetSelection {
+    public static func candidates(_ videos: [UsenetVideo], fileIndex: Int?, pattern: String?) throws
+        -> [UsenetVideo]
+    {
+        var values = videos
+        if let index = fileIndex {
+            guard videos.indices.contains(index) else { throw UsenetError.noVideo }
+            values = [videos[index]]
         }
-        let pattern =
-            "(?i)(?<![a-z0-9])(?:s0*\(season)[ ._-]*e0*\(episode)|0*\(season)x0*\(episode))(?![0-9])"
-        if name.range(of: pattern, options: .regularExpression) != nil { return true }
-        // An explicit episode tag for a different episode wins over the air date, except for
-        // year-numbered seasons (S2024E15), whose episode numbering differs between indexers.
-        guard
-            name.range(
-                of: #"(?i)(?<![a-z0-9])(?:s(?!(?:19|20)[0-9]{2}[ ._-]*e)[0-9]+[ ._-]*e[0-9]+"#
-                    + #"|[0-9]{1,2}x[0-9]{1,3})(?![0-9])"#,
-                options: .regularExpression) == nil,
-            let airDate, airDate.count == 10,
-            airDate.range(of: #"^\d{4}-\d{2}-\d{2}$"#, options: .regularExpression) != nil
-        else { return false }
-        let normalized = name.replacingOccurrences(of: ".", with: "-").replacingOccurrences(
-            of: "_", with: "-")
-        return normalized.contains(airDate)
-    }
-}
-
-extension NZBManifest {
-    /// Narrows a season pack only when the NZB itself identifies a unique episode.
-    /// Ambiguous and shared archives keep their complete manifest for safe extraction.
-    public func filesForEpisode(_ target: UsenetEpisodeTarget) -> [NZBFile] {
-        func matches(_ name: String) -> Bool {
-            target.matches(UsenetVideo(id: 0, name: name, extents: []))
+        if let pattern, !pattern.isEmpty {
+            var text = pattern, options: NSRegularExpression.Options = []
+            if text.hasPrefix("/"), let end = text.lastIndex(of: "/"), end != text.startIndex {
+                let flags = text[text.index(after: end)...]
+                guard flags.allSatisfy({ $0 == "i" }) else { throw UsenetError.unsupported }
+                if flags.contains("i") { options.insert(.caseInsensitive) }
+                text = String(text[text.index(after: text.startIndex)..<end])
+            }
+            // Restrict the test build to bounded, non-recursive file-name patterns.
+            guard text.utf8.count <= 256, !text.contains("("), !text.contains(")"), !text.contains("{"),
+                !text.contains(#"\1"#), text.filter({ "*+?".contains($0) }).count <= 2,
+                let regex = try? NSRegularExpression(pattern: text, options: options)
+            else { throw UsenetError.unsupported }
+            values = values.filter { name in
+                name.name.utf8.count <= 2048
+                    && regex.firstMatch(in: name.name, range: NSRange(name.name.startIndex..., in: name.name))
+                        != nil
+            }
         }
-        let supportedVideoExtensions: Set<String> = ["mkv", "mp4", "m4v", "mov", "webm", "avi", "ts", "m2ts"]
-        let videos = files.filter {
-            supportedVideoExtensions.contains(($0.name as NSString).pathExtension.lowercased())
-        }
-        let matchedVideos = videos.filter { matches($0.name) }
-        if videos.count > 1 { return matchedVideos.count == 1 ? matchedVideos : files }
-
-        // New-style RAR parts must have a complete, distinct filename prefix for each set.
-        guard let expression = try? NSRegularExpression(pattern: #"(?i)^(.*)\.part(\d+)\.rar$"#) else {
-            return files
-        }
-        var groups: [String: [(Int, NZBFile)]] = [:]
-        for file in files {
-            let name = (file.name as NSString).lastPathComponent
-            let range = NSRange(name.startIndex..., in: name)
-            guard let match = expression.firstMatch(in: name, range: range),
-                let prefixRange = Range(match.range(at: 1), in: name),
-                let numberRange = Range(match.range(at: 2), in: name),
-                let number = Int(name[numberRange]), number > 0
-            else { continue }
-            groups[String(name[prefixRange]).lowercased(), default: []].append((number, file))
-        }
-        let matchedGroups = groups.filter { matches($0.key) }
-        guard groups.count > 1, matchedGroups.count == 1, let parts = matchedGroups.first?.value else {
-            return files
-        }
-        let ordered = parts.sorted { $0.0 < $1.0 }
-        guard ordered.enumerated().allSatisfy({ $0.element.0 == $0.offset + 1 }) else { return files }
-        return ordered.map(\.1)
+        guard !values.isEmpty else { throw UsenetError.noVideo }
+        return values
     }
 }

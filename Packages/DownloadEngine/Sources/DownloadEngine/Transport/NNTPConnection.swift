@@ -17,7 +17,46 @@ protocol DownloadConnection: Sendable {
     func open() async throws
     func close() async
     func fetchBody(messageID: String) async throws -> [Data]
+    /// When something last arrived.
+    var lastActivity: ContinuousClock.Instant { get async }
 }
+
+extension DownloadConnection {
+    /// Fetches an article, or closes the connection once nothing has arrived for a while, which ends the
+    /// read. A slow article may take as long as it needs. After any other error the connection is still
+    /// usable.
+    func fetchBodyUnlessStalled(
+        messageID: String, stallTimeout: Duration = .seconds(30)
+    ) async throws -> [Data] {
+        try await withTaskCancellationHandler {
+            try await withThrowingTaskGroup(of: [Data].self) { group in
+                group.addTask { try await fetchBody(messageID: messageID) }
+                group.addTask {
+                    let start = ContinuousClock.now
+                    while await ContinuousClock.now - max(start, lastActivity) < stallTimeout {
+                        try await Task.sleep(for: min(.seconds(1), stallTimeout))
+                    }
+                    await close()
+                    throw NNTPError.timeout
+                }
+                defer { group.cancelAll() }
+                return try await group.next() ?? []
+            }
+        } onCancel: {
+            Task { await close() }
+        }
+    }
+}
+
+/// Checks on what is put into a command. A line break in it would end the command early and send the
+/// rest to the server as a command of its own.
+enum NNTPCommandText {
+    static func isValidCredential(_ value: String) -> Bool {
+        // Unicode scalars, as "\r\n" is a single Character that equals neither half.
+        !value.unicodeScalars.contains { $0 == "\r" || $0 == "\n" }
+    }
+}
+
 #if canImport(Network)
 import Network
 
@@ -32,11 +71,17 @@ actor NNTPConnection: DownloadConnection {
     /// Hard cap on a single line so a misbehaving server that never sends a newline can't grow
     /// memory without bound. NNTP status/yEnc lines are short; 4 MB is a very generous ceiling.
     private static let maxLineBytes = 4 * 1024 * 1024
+    /// The same for a whole article. Real ones are about 1 MB.
+    private static let maxBodyBytes = 64 * 1024 * 1024
 
     private var connection: NWConnection?
     private var framer = LineFramer()
     private var lineQueue: [Data] = []
     private var lineCursor = 0
+    private var lastArrival = ContinuousClock.now
+    /// Holding back on purpose, to keep to the speed limit. That isn't the server being silent.
+    private var isThrottled = false
+    var lastActivity: ContinuousClock.Instant { isThrottled ? .now : lastArrival }
     /// Shared across the job's connections so the cap throttles aggregate throughput.
     private let rateLimiter: RateLimiter?
 
@@ -157,7 +202,7 @@ actor NNTPConnection: DownloadConnection {
         case 400, 500:
             // Service temporarily unavailable / shutting down / internal — transient, retry on a
             // fresh connection.
-            throw NNTPError.connectionClosed
+            throw NNTPError.protocolError("service unavailable (\(status.code))")
         default:
             throw NNTPError.protocolError("unexpected BODY response \(status.code)")
         }
@@ -177,6 +222,8 @@ actor NNTPConnection: DownloadConnection {
     // MARK: - Auth
 
     private func authenticate(user: String, password: String?) async throws {
+        guard NNTPCommandText.isValidCredential(user), NNTPCommandText.isValidCredential(password ?? "")
+        else { throw NNTPError.authenticationFailed(0) }
         try await send("AUTHINFO USER \(user)")
         let r1 = try await readStatus()
         if r1.code == 281 { return }  // accepted, no password needed
@@ -214,11 +261,15 @@ actor NNTPConnection: DownloadConnection {
 
     private func readBodyLines() async throws -> [Data] {
         var lines: [Data] = []
+        var size = 0
         while true {
             let raw = try await nextLine()
             switch NNTP.processBodyLine(raw) {
             case .terminator: return lines
-            case .content(let content): lines.append(content)
+            case .content(let content):
+                size += content.count + 2  // with its line break, so endless empty lines count too
+                guard size <= Self.maxBodyBytes else { throw NNTPError.protocolError("article too large") }
+                lines.append(content)
             }
         }
     }
@@ -240,8 +291,12 @@ actor NNTPConnection: DownloadConnection {
 
     private func receiveChunk() async throws -> Data {
         let data = try await rawReceive()
+        lastArrival = .now
         // Throttle aggregate throughput against the shared bucket (no-op when unlimited).
+        isThrottled = true
         await rateLimiter?.take(data.count)
+        isThrottled = false
+        lastArrival = .now
         return data
     }
 
@@ -293,6 +348,7 @@ actor NNTPConnection: DownloadConnection {
     }
 
     func close() {}
+    let lastActivity = ContinuousClock.now
     func fetchBody(messageID: String) throws -> [Data] { throw NNTPError.notConnected }
     static func isValidMessageID(_ id: String) -> Bool {
         !id.isEmpty && id.utf8.count <= 1000

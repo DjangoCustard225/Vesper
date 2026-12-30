@@ -19,4 +19,13 @@ public enum NNTPError: Error, Sendable, Equatable {
     /// The server closed the stream mid-response.
     case connectionClosed
     case protocolError(String)
+
+    /// The server couldn't be reached, which may only mean that this device is offline. Every other
+    /// error is an answer from the server, or a fault that waiting won't fix.
+    var isLostConnection: Bool {
+        switch self {
+        case .notConnected, .connectionFailed, .timeout, .connectionClosed: true
+        case .cancelled, .badGreeting, .authenticationFailed, .articleUnavailable, .protocolError: false
+        }
+    }
 }

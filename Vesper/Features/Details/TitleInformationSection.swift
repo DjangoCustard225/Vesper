@@ -10,6 +10,8 @@ struct TitleInformationSection: View {
     private struct Fact: Identifiable {
         let label: String
         let value: String
+        /// Opens when the fact is tapped.
+        var url: URL? = nil
         var id: String { label }
     }
 
@@ -37,9 +39,12 @@ struct TitleInformationSection: View {
             add(series ? "Episode Length" : "Run Time", length)
         }
         add("Rated", info?.certification)
-        let score = details.rating.flatMap { $0 > 0 ? $0.formatted(Self.score) + " / 10" : nil }
-        let critics = ratings?.rottenTomatoes.map { "\($0)% critics" }
-        add("Ratings", [score, critics].compactMap { $0 }.joined(separator: "  ·  "))
+        let scores = TitleRatingLink.all(for: media, details: details, ratings: ratings)
+        for link in scores { facts.append(Fact(label: link.site, value: link.score, url: link.url)) }
+        // TMDB's own score stands in when no other site has one.
+        if scores.isEmpty {
+            add("Rating", details.rating.flatMap { $0 > 0 ? $0.formatted(Self.score) + " / 10" : nil })
+        }
         add("Genres", details.genres.joined(separator: ", "))
         if let info, series {
             let seasons = info.seasonCount.map { $0 == 1 ? "1 Season" : "\($0) Seasons" }
@@ -64,13 +69,17 @@ struct TitleInformationSection: View {
     }
 
     /// Wide enough for the facts to sit in columns, as on an iPad.
-    @State private var wide = false
+    private var wide: Bool { measuredWide ?? (posterWidth > Design.posterWidth) }
+    /// The window's own width says so from the start; measured, a narrow window is told apart too.
+    @State private var measuredWide: Bool?
+    @Environment(\.posterWidth) private var posterWidth
 
     var body: some View {
         let facts = facts
         if facts.count >= 2 {
-            VStack(alignment: .leading, spacing: 4) {
-                Text("Information").font(.title2.bold()).accessibilityAddTraits(.isHeader)
+            // Lazy, so the facts are built one by one as they come up, not all in one frame.
+            LazyVStack(alignment: .leading, spacing: 4) {
+                Text("Information").sectionHeading().accessibilityAddTraits(.isHeader)
                     .padding(.bottom, wide ? 12 : 4)
                 if wide { grid(facts) } else { list(facts) }
             }
@@ -78,7 +87,7 @@ struct TitleInformationSection: View {
             .onGeometryChange(for: Bool.self) {
                 $0.size.width >= 640
             } action: {
-                wide = $0
+                if $0 != wide { measuredWide = $0 }
             }
         }
     }
@@ -88,7 +97,7 @@ struct TitleInformationSection: View {
             HStack(alignment: .firstTextBaseline, spacing: 20) {
                 Text(fact.label).font(.body.weight(.semibold)).foregroundStyle(.primary)
                     .fixedSize()
-                Text(fact.value).font(.body).foregroundStyle(.secondary)
+                value(fact).font(.body).foregroundStyle(.secondary)
                     .multilineTextAlignment(.trailing)
                     .frame(maxWidth: .infinity, alignment: .trailing)
                     .fixedSize(horizontal: false, vertical: true)
@@ -99,8 +108,16 @@ struct TitleInformationSection: View {
                     Rectangle().fill(.white.opacity(0.12)).frame(height: 0.5)
                 }
             }
-            .accessibilityElement(children: .combine)
+            .modifier(OpensSite(url: fact.url, label: "\(fact.label), \(fact.value)"))
         }
+    }
+
+    /// The value, with a small arrow after one that opens a site.
+    private func value(_ fact: Fact) -> Text {
+        guard fact.url != nil else { return Text(fact.value) }
+        let arrow = Text(Image(systemName: "arrow.up.right")).font(.footnote.weight(.semibold))
+            .foregroundStyle(.tertiary)
+        return Text("\(fact.value)  \(arrow)")
     }
 
     /// Short facts in columns, then the long ones across the width, each name above its value.
@@ -122,10 +139,29 @@ struct TitleInformationSection: View {
     private func tile(_ fact: Fact) -> some View {
         VStack(alignment: .leading, spacing: 4) {
             Text(fact.label).font(.subheadline.weight(.semibold)).foregroundStyle(.secondary)
-            Text(fact.value).font(.body).foregroundStyle(.primary)
+            value(fact).font(.body).foregroundStyle(.primary)
                 .fixedSize(horizontal: false, vertical: true)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .accessibilityElement(children: .combine)
+        .modifier(OpensSite(url: fact.url, label: "\(fact.label), \(fact.value)"))
+    }
+}
+
+/// Makes a fact a button when it has a page to open.
+private struct OpensSite: ViewModifier {
+    let url: URL?
+    let label: String
+
+    func body(content: Content) -> some View {
+        if let url {
+            Button {
+                openPreferringApp(url)
+            } label: {
+                content.contentShape(Rectangle())
+            }
+            .buttonStyle(.card).accessibilityLabel(label).accessibilityAddTraits(.isLink)
+        } else {
+            content.accessibilityElement(children: .combine)
+        }
     }
 }

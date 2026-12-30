@@ -8,14 +8,6 @@ import Foundation
 public struct Archive: Sendable {
     public let fileURL: URL
     public let password: String?
-    public let isVolume: Bool
-    public let hasComment: Bool  // maximum comment size = 0x40000 (MAXCMTSIZE in rardefs.hpp)
-    public let isHeaderEncrypted: Bool
-    public let isFirstVolume: Bool
-
-    public init(path: String, password: String? = nil) throws {
-        try self.init(fileURL: URL(fileURLWithPath: path), password: password)
-    }
 
     public init(fileURL: URL, password: String? = nil) throws {
         self.fileURL = fileURL
@@ -36,10 +28,6 @@ public struct Archive: Sendable {
         if flags.OpenResult != ERAR_SUCCESS {
             throw UnrarError.badArchive
         }
-        self.isVolume = flags.Flags & UInt32(ROADF_VOLUME) != 0
-        self.hasComment = flags.Flags & UInt32(ROADF_COMMENT) != 0
-        self.isHeaderEncrypted = flags.Flags & UInt32(ROADF_ENCHEADERS) != 0
-        self.isFirstVolume = flags.Flags & UInt32(ROADF_FIRSTVOLUME) != 0
     }
 
     public func entries() throws -> [Entry] {
@@ -73,33 +61,6 @@ public struct Archive: Sendable {
         } while RARProcessFile(data, RAR_SKIP, nil, nil) == ERAR_SUCCESS
 
         return entries
-    }
-
-    public func comment() throws -> String {
-        var flags = RAROpenArchiveDataEx()
-        flags.OpenMode = UInt32(RAR_OM_LIST)
-        let buffer = UnsafeMutablePointer<Int8>.allocate(capacity: 0x40001)
-        flags.CmtBuf = buffer
-        flags.CmtBufW = nil
-        flags.CmtBufSize = 0x40001
-
-        guard let data = Archive.open(fileURL: self.fileURL, password: self.password, flags: &flags) else {
-            throw UnrarError.badArchive
-        }
-        defer {
-            RARCloseArchive(data)
-        }
-        if flags.OpenResult != ERAR_SUCCESS {
-            throw UnrarError.badArchive
-        }
-        if flags.CmtState == ERAR_SMALL_BUF {
-            // TODO: Update comment buffer size
-            throw UnrarError.unknownFormat
-        }
-        if flags.Flags & UInt32(ROADF_COMMENT) == 0 {
-            return ""
-        }
-        return String(cString: buffer)
     }
 
     class Callback {
@@ -178,18 +139,6 @@ public struct Archive: Sendable {
                 throw UnrarError.fromErrorCode(result)
             }
         } while RARProcessFile(data, RAR_SKIP, nil, nil) == ERAR_SUCCESS
-    }
-
-    public func extract(_ entry: Entry) throws -> Data {
-        var fullData = Data(capacity: Int(entry.uncompressedSize))
-        try self.extract(entry) { (data, progress) in
-            fullData.append(data)
-        }
-        if fullData.count == entry.uncompressedSize {
-            return fullData
-        } else {
-            throw UnrarError.unknown
-        }
     }
 
     private static func open(fileURL: URL, password: String?, flags: inout RAROpenArchiveDataEx) -> UnsafeMutableRawPointer? {

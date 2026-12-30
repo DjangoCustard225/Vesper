@@ -5,6 +5,7 @@ import VesperCore
 protocol CatalogContentLoading: AnyObject {
     var items: [MediaItem] { get }
     var loading: Bool { get }
+    var hasSettled: Bool { get }
     var error: String? { get }
     var hasMore: Bool { get }
     var pageRevision: UUID { get }
@@ -38,10 +39,15 @@ struct CatalogContentView: View {
 
     var body: some View {
         VStack(spacing: spacing) {
-            MediaGrid(items: model.items, onNearEnd: requestNextPage)
-            if model.loading && model.items.isEmpty {
-                SkeletonGrid()
-            } else if model.loading {
+            // In the same place, so the posters don't jump up as they replace the loading ones.
+            ZStack(alignment: .top) {
+                MediaGrid(items: model.items, onNearEnd: requestNextPage).equatable()
+                // Also before loading has started, so a page doesn't open on "nothing found".
+                if model.items.isEmpty, model.error == nil, model.loading || !model.hasSettled {
+                    SkeletonGrid()
+                }
+            }
+            if model.loading && !model.items.isEmpty {
                 Group {
                     if let loadingTitle { ProgressView(loadingTitle) } else { ProgressView() }
                 }.padding(progressPadding)
@@ -49,7 +55,7 @@ struct CatalogContentView: View {
             if let error = model.error {
                 ErrorNotice(message: error) { Task { await model.retryPages() } }
             }
-            if !model.loading, model.items.isEmpty, model.error == nil {
+            if !model.loading, model.hasSettled, model.items.isEmpty, model.error == nil {
                 if let emptyDescription {
                     ContentUnavailableView(
                         emptyTitle, systemImage: "film", description: Text(emptyDescription))
@@ -60,7 +66,7 @@ struct CatalogContentView: View {
             if canLoadMore, !model.items.isEmpty {
                 AutoPaginationTrigger(load: requestNextPage).id(model.pageRevision)
             }
-        }.padding(20).frame(maxWidth: 1100).frame(maxWidth: .infinity)
+        }.padding(20).frame(maxWidth: .infinity)
     }
 
     private func requestNextPage() {

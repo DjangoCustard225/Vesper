@@ -5,46 +5,57 @@ import VesperCore
 struct SettingsView: View {
     @Environment(AppStore.self) private var store
     @AppStorage(PlaybackLanguagePreferences.audioKey) private var audioLanguage = ""
-    /// Shows "Settings" as a large heading in the list itself, for the iPad's side-by-side layout,
-    /// whose list column only takes a small title in its bar.
-    var headingInList = false
+    /// The page open beside the list, on an iPad. Nil on a phone, where pages are pushed instead.
+    var selection: Binding<SettingsPage?>? = nil
 
     var body: some View {
-        Form {
-            if headingInList {
-                Section {
-                } header: {
-                    Text("Settings").font(.largeTitle.bold()).foregroundStyle(.white)
-                        .textCase(nil).accessibilityAddTraits(.isHeader)
-                        .padding(.leading, -16).padding(.bottom, 4)
+        Group {
+            if let selection {
+                List(selection: selection) {
+                    // The narrow column only takes a small title in its bar.
+                    Section {
+                    } header: {
+                        Text("Settings").font(.largeTitle.bold()).foregroundStyle(.white)
+                            .textCase(nil).accessibilityAddTraits(.isHeader)
+                            .padding(.leading, -16).padding(.bottom, 4)
+                    }
+                    rows
                 }
+                .listStyle(.insetGrouped)
+            } else {
+                Form { rows }
             }
-            SettingsAttention()
-            Section {
-                row("Sources", "puzzlepiece.extension", sources) { SourcesSettingsView() }
-                row("Player", "play.rectangle", store.preferredPlayer.title) { VideoPlayerSettingsView() }
-                row("Audio & Subtitles", "captions.bubble", LanguagePicker.name(audioLanguage)) {
-                    AudioSubtitleSettingsView()
-                }
-                row("Downloads", "arrow.down.circle", downloads) { DownloadsSettingsView() }
-            }
-            Section {
-                row("Home", "house") { HomeSettingsView() }
-                row("Tracking", "checkmark.circle", tracking) { TrackingSettingsView() }
-                row("Movie & Show Info", "film") { InformationSettingsView() }
-            }
-            Section {
-                row("Backup & Storage", "externaldrive") { DataSettingsView() }
-                row("About", "info.circle", AppAboutView.version) { AppAboutView() }
-            }
-        }.appScrollEdges().navigationTitle("Settings")
-            .toolbar(headingInList ? .hidden : .visible, for: .navigationBar)
+        }.measuresScrolling("Settings").appScrollEdges().navigationTitle("Settings")
+            .toolbar(selection == nil ? .visible : .hidden, for: .navigationBar)
+    }
+
+    @ViewBuilder private var rows: some View {
+        SettingsAttention(choosesInList: selection != nil)
+        Section {
+            row("Sources", "puzzlepiece.extension", sources, page: .sources)
+            row("Player", "play.rectangle", store.preferredPlayer.title, page: .player)
+            row(
+                "Audio & Subtitles", "captions.bubble", LanguagePicker.name(audioLanguage),
+                page: .audioAndSubtitles)
+            row("Downloads", "arrow.down.circle", downloads, page: .downloads)
+        }
+        Section {
+            row("Discover", "sparkles.tv", page: .home)
+            row("Tracking", "checkmark.circle", tracking, page: .tracking)
+            row("Movie & Show Info", "film", page: .information)
+        }
+        Section {
+            row("Backup & Storage", "externaldrive", page: .data)
+            row("About", "info.circle", AppAboutView.version, page: .about)
+        }
     }
 
     private func row(
-        _ title: String, _ symbol: String, _ value: String? = nil, @ViewBuilder page: () -> some View
+        _ title: String, _ symbol: String, _ value: String? = nil, page: SettingsPage
     ) -> some View {
-        NavigationLink(destination: page) { SettingsRow(title: title, symbol: symbol, value: value) }
+        SettingsLink(page: page, choosesInList: selection != nil) {
+            SettingsRow(title: title, symbol: symbol, value: value)
+        }
     }
 
     // MARK: - How things are set
@@ -73,6 +84,7 @@ struct SettingsView: View {
 /// What needs the person's attention, at the top of Settings only while something does.
 private struct SettingsAttention: View {
     @Environment(AppStore.self) private var store
+    let choosesInList: Bool
 
     private var needsSource: Bool { !store.hasStreamingAddon && UsenetService.shared.provider == nil }
 
@@ -80,27 +92,21 @@ private struct SettingsAttention: View {
         if needsSource || store.trakt.needsReconnect || store.simkl.needsReconnect {
             Section {
                 if needsSource {
-                    NavigationLink {
-                        SourcesSettingsView()
-                    } label: {
+                    SettingsLink(page: .sources, choosesInList: choosesInList) {
                         SettingsRow(
                             title: "Add a Source", symbol: "exclamationmark.triangle",
                             detail: "Needed before you can watch")
                     }
                 }
                 if store.trakt.needsReconnect {
-                    NavigationLink {
-                        TraktSettingsView()
-                    } label: {
+                    SettingsLink(page: .tracking, choosesInList: choosesInList) {
                         SettingsRow(
                             title: "Sign In to Trakt Again", symbol: "exclamationmark.triangle",
                             detail: "Syncing has stopped")
                     }
                 }
                 if store.simkl.needsReconnect {
-                    NavigationLink {
-                        SimklSettingsView()
-                    } label: {
+                    SettingsLink(page: .tracking, choosesInList: choosesInList) {
                         SettingsRow(
                             title: "Sign In to SIMKL Again", symbol: "exclamationmark.triangle",
                             detail: "Syncing has stopped")

@@ -4,11 +4,11 @@ import VesperCore
 struct ContinueWatchingShelf: View {
     let records: [WatchRecord]
     @State private var prefetch = ArtworkPrefetchState()
-    @State private var visible = false
     /// The cards' width, which follows the screen's.
     @State private var cardWidth: CGFloat = 0
     /// The title a card's pop-up asked to open, pushed from here, outside the lazy row.
     @State private var detail: MediaItem?
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var artworkItems: [MediaItem] {
         records.map { record in
@@ -18,96 +18,78 @@ struct ContinueWatchingShelf: View {
         }
     }
 
-    private var urls: [URL] { visible ? prefetch.urls(artworkItems) : [] }
-
     var body: some View {
+        let artwork = artworkItems
         ScrollView(.horizontal) {
             LazyHStack(spacing: 14) {
                 ForEach(records, id: \.media.key) { record in
-                    ContinueWatchingCard(record: record) { detail = $0 }
-                        .shelfScrollMotion()
+                    ContinueWatchingCard(record: record) { detail = $0 }.equatable()
                         .onGeometryChange(for: CGFloat.self) {
                             $0.size.width
                         } action: {
                             cardWidth = $0
                         }
-                        .onScrollVisibilityChange(threshold: 0.01) { active in
-                            prefetch.visibility(active, key: record.media.key, items: artworkItems)
-                        }
+                        .onAppear { prefetch.visibility(true, key: record.media.key, items: artwork) }
+                        .onDisappear { prefetch.visibility(false, key: record.media.key, items: artwork) }
                 }
             }.scrollTargetLayout()
+                .animation(reduceMotion ? nil : .smooth(duration: 0.35), value: records.map(\.media.key))
         }
         .snapsToCards(margin: 20, stride: cardWidth + 14)
         .scrollIndicators(.hidden).appScrollEdges()
-        .onScrollVisibilityChange(threshold: 0.01) { visible = $0 }
-        .prefetchArtwork(urls)
-        .preparesTitlePages(visible ? records.map(\.media) : [])
+        .onScrollVisibilityChange(threshold: 0.01) { prefetch.isVisible = $0 }
+        .modifier(CardShelfPrefetch(prefetch: prefetch, artwork: artwork, titles: records.map(\.media)))
         .navigationDestination(item: $detail) { DetailView(item: $0) }
-        .onDisappear {
-            visible = false
-            prefetch.reset()
-        }
+        .onDisappear { prefetch.reset() }
     }
 }
 
 private struct ContinueWatchingCard: View {
     @Environment(AppStore.self) private var store
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let record: WatchRecord
     let viewDetails: (MediaItem) -> Void
 
     private var media: MediaItem { record.media }
 
-    private var progress: Double { min(1, max(0, record.elapsed / record.duration)) }
-
-    private var playbackLabel: String {
-        let minutes = Int(min(99_999, ceil(max(0, record.duration - record.elapsed) / 60)))
-        let remaining = "\(minutes)m"
-        guard let episode = record.episodeKey?.split(separator: ":"), episode.count == 2 else {
-            return remaining
-        }
-        return "S\(episode[0]) · E\(episode[1]) · " + remaining
-    }
-
     var body: some View {
         NavigationLink {
-            DetailView(item: media, startPlayback: true, resumeRecord: record)
+            TitlePage(item: media, startPlayback: true, resumeRecord: record)
         } label: {
-            HomePlaybackCard(item: media, subtitle: playbackLabel, progress: progress)
+            HomePlaybackCard(item: media, subtitle: record.resumeLabel, progress: record.fractionWatched)
         }
-        .buttonStyle(.plain).hoverEffect(.lift)
+        .buttonStyle(.menuCard).pointerLift()
         .accessibilityLabel("Resume \(media.name)")
-        .accessibilityValue(playbackLabel + " remaining")
+        .accessibilityValue(record.resumeLabel + " left")
         .overlay(alignment: .bottomTrailing) {
-            PlaybackCardOptions(name: media.name) {
-                NavigationLink {
-                    DetailView(item: media)
-                } label: {
-                    Label("View Details", systemImage: "info.circle")
-                }
-                MediaMenuActions(item: media)
-                removeFromContinueWatching
-            }
+            PlaybackCardOptions(name: media.name) { TitlePreviewMenu { actions } }
         }
         // After the options button, so the pop-up lifts the whole card.
         .titlePreview(cornerRadius: 16) {
             TitlePreviewContent(
                 artwork: media.background ?? media.poster, fallbackArtwork: media.poster,
                 artworkAspect: 16 / 9,
-                title: media.name, details: [playbackLabel + " left"])
+                title: media.name, details: [record.resumeLabel + " left"])
         } actions: {
-            [TitlePreviewAction(title: "View Details", systemImage: "info.circle") { viewDetails(media) }]
-                + MediaMenuActions.actions(for: media, store: store)
-                + [
-                    TitlePreviewAction(title: "Remove from Continue Watching", systemImage: "minus.circle") {
-                        store.removeFromContinueWatching(media)
-                    }
-                ]
+            actions
         }
     }
 
-    private var removeFromContinueWatching: some View {
-        Button("Remove from Continue Watching", systemImage: "minus.circle") {
-            store.removeFromContinueWatching(media)
-        }
+    private var actions: [TitlePreviewAction] {
+        [TitlePreviewAction(title: "View Details", systemImage: "info.circle") { viewDetails(media) }]
+            + MediaMenuActions.actions(for: media, store: store)
+            + [
+                TitlePreviewAction(title: "Remove from Continue Watching", systemImage: "minus.circle") {
+                    // The last one takes its row along, and the rows below move up.
+                    withAnimation(reduceMotion ? nil : .smooth(duration: 0.35)) {
+                        store.removeFromContinueWatching(media)
+                    }
+                }
+            ]
     }
+}
+
+/// The same card while its record is, so progress in one title leaves the others alone.
+extension ContinueWatchingCard: @MainActor Equatable {
+    static func == (first: Self, second: Self) -> Bool { first.record == second.record }
 }

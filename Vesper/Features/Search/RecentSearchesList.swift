@@ -5,6 +5,14 @@ import VesperCore
 struct RecentSearchesList: View {
     @Binding var recent: RecentSearches
     let open: (MediaItem) -> Void
+    @Environment(\.horizontalSizeClass) private var sizeClass
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    /// Side by side on a wide window.
+    private var columns: [GridItem] {
+        sizeClass == .regular
+            ? [GridItem(.adaptive(minimum: 340), spacing: 32)] : [GridItem(.flexible())]
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -13,15 +21,19 @@ struct RecentSearchesList: View {
                 Spacer()
                 Button("Clear") {
                     Haptics.play(.light)
-                    withAnimation(.smooth(duration: 0.3)) { recent = RecentSearches() }
+                    withAnimation(reduceMotion ? nil : .smooth(duration: 0.3)) { recent = RecentSearches() }
                 }
                 .font(.subheadline).accessibilityLabel("Clear recent searches")
             }
             .padding(.bottom, 8)
-            ForEach(recent.items, id: \.key) { item in
-                RecentSearchRow(
-                    item: item, isLast: item.key == recent.items.last?.key, open: { open(item) },
-                    remove: { withAnimation(.smooth(duration: 0.3)) { recent.remove(item) } })
+            LazyVGrid(columns: columns, spacing: 0) {
+                ForEach(recent.items, id: \.key) { item in
+                    RecentSearchRow(
+                        item: item, isLast: item.key == recent.items.last?.key, open: { open(item) },
+                        remove: {
+                            withAnimation(reduceMotion ? nil : .smooth(duration: 0.3)) { recent.remove(item) }
+                        })
+                }
             }
         }
     }
@@ -34,10 +46,10 @@ private struct RecentSearchRow: View {
     let remove: () -> Void
     @Environment(\.displayScale) private var displayScale
 
-    /// "TV Show · Thriller", or "Movie · Action · 1963".
+    /// "Show · Thriller", or "Movie · Action · 1963".
     private var detail: String {
         let year = item.type == "movie" ? item.releaseInfo.map { String($0.prefix { $0.isNumber }) } : nil
-        return [item.type == "series" ? "TV Show" : item.typeLabel, item.genres?.first, year]
+        return [item.typeLabel, item.genres?.first, year]
             .compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
     }
 

@@ -47,15 +47,20 @@ public struct Checkpoint: Codable, Sendable {
 actor CheckpointStore {
     private let url: URL
     private var pendingSaveTask: Task<Void, Never>?
-    private var lastWrite: ContinuousClock.Instant?
-    private static let debounce: Duration = .seconds(2)
+    /// Counts from the start, so a new download that never goes quiet is still saved in time.
+    private var lastWrite = ContinuousClock.now
+    private let debounce: Duration
     /// Even under a steady stream of completions (which keep resetting the debounce), never let
     /// the on-disk checkpoint fall more than this far behind — otherwise a mid-download kill
     /// re-downloads everything since the last quiet period.
-    private static let maxStaleness: Duration = .seconds(10)
+    private let maxStaleness: Duration
 
-    init(directory: URL, jobID: String) {
+    init(
+        directory: URL, jobID: String, debounce: Duration = .seconds(2), maxStaleness: Duration = .seconds(10)
+    ) {
         self.url = directory.appending(path: "checkpoint.json")
+        self.debounce = debounce
+        self.maxStaleness = maxStaleness
     }
 
     func load() -> Checkpoint? {
@@ -66,16 +71,15 @@ actor CheckpointStore {
     /// Coalesced save: writes after a short quiet period, but forces a write if the checkpoint has
     /// gone stale (so continuous progress still persists roughly every `maxStaleness`).
     func scheduleSave(_ checkpoint: Checkpoint) {
-        let now = ContinuousClock().now
-        if let last = lastWrite, now - last >= Self.maxStaleness {
+        if ContinuousClock.now - lastWrite >= maxStaleness {
             pendingSaveTask?.cancel()
             pendingSaveTask = nil
             writeNow(checkpoint)
             return
         }
         pendingSaveTask?.cancel()
-        pendingSaveTask = Task { [weak self] in
-            try? await Task.sleep(for: Self.debounce)
+        pendingSaveTask = Task { [weak self, debounce] in
+            try? await Task.sleep(for: debounce)
             guard !Task.isCancelled else { return }
             await self?.writeNow(checkpoint)
         }
@@ -89,7 +93,7 @@ actor CheckpointStore {
     }
 
     private func writeNow(_ checkpoint: Checkpoint) {
-        lastWrite = ContinuousClock().now
+        lastWrite = .now
         Self.write(checkpoint, to: url)
     }
 

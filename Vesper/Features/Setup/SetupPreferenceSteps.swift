@@ -53,12 +53,5 @@ struct SetupTrackingStep: View {
                 }
             }
         }
-        // The first account connected here is the one to use.
-        .onChange(of: store.simkl.isConnected) { _, simkl in
-            if simkl, !store.trakt.isConnected { store.activeTrackingService = .simkl }
-        }
-        .onChange(of: store.trakt.isConnected) { _, trakt in
-            if trakt, !store.simkl.isConnected { store.activeTrackingService = .trakt }
-        }
     }
 }

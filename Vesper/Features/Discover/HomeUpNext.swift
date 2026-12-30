@@ -2,26 +2,39 @@ import SwiftUI
 import VesperCore
 
 extension AppStore {
-    /// The next aired, unwatched episode after a show's latest watched one. Home and the widgets share it.
+    /// The next aired, unwatched episode after a show's latest watched one. Discover and the widgets share it.
     func upNextItem(for seed: UpNext.Seed) async throws -> UpNextFeedController.Item? {
         let (metadata, _) = await metadata(for: seed.media)
         let details = hasMetadata(for: metadata) ? try await enrichedMetadata(for: metadata) : nil
         let media = details?.applying(to: metadata) ?? metadata
-        guard
-            let episode = try await nextEpisode(
-                for: media, after: seed.episode, knownEpisodes: media.videos ?? [], details: details)
-        else { return nil }
-        return UpNextFeedController.Item(media: media, episode: episode)
+        let next = try await nextEpisode(
+            for: media, after: seed.episode, knownEpisodes: media.videos ?? [], details: details)
+        if let next {
+            history.note(media, isFinished: false)
+            return UpNextFeedController.Item(media: media, episode: next)
+        }
+        // Nothing comes after it. Unless an earlier one was skipped, that is all of the show.
+        if !isWatched(media),
+            try await firstUnwatchedEpisode(of: media, knownEpisodes: media.videos ?? [], details: details)
+                == nil
+        {
+            history.note(media, isFinished: true)
+        }
+        return nil
     }
 }
 
 struct HomeUpNext: View {
     @Environment(AppStore.self) private var store
     @State private var feed = UpNextFeedController()
+    /// What the feed has, taken over with an animation: the row comes in after the others, and they make
+    /// room for it.
+    @State private var items: [UpNextFeedController.Item] = []
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var selection: Selection?
     @State private var router = DownloadPlaybackRouter()
-    /// The title a card's pop-up asked to open.
-    @State private var detail: MediaItem?
+    /// The page a card's pop-up or the player asked to open.
+    @State private var page: AppPage?
     private struct Request: Equatable {
         let seeds: [UpNext.Seed]
         let metadata: String
@@ -42,20 +55,24 @@ struct HomeUpNext: View {
             metadata: store.metadataConfigurationRevision, addons: store.addonRevision,
             freshness: store.homeFreshness)
         VStack(alignment: .leading, spacing: 12) {
-            if !feed.items.isEmpty {
+            if !items.isEmpty {
                 VStack(alignment: .leading, spacing: 12) {
-                    Text("Up Next").font(.title2.bold()).padding(.horizontal, 20)
-                    UpNextShelf(items: feed.items) { item in
+                    Text("Up Next").sectionHeading().padding(.horizontal, 20)
+                    UpNextShelf(items: items) { item in
                         router.route(
                             media: item.media, video: VideoSelection(episode: item.episode), store: store
                         ) {
                             selection = Selection(media: item.media, episode: item.episode)
                         }
                     } viewDetails: {
-                        detail = $0
+                        page = .title($0)
                     }
                 }
+                .transition(.opacity)
             }
+        }
+        .onChange(of: feed.items) { _, found in
+            withAnimation(reduceMotion ? nil : .smooth(duration: 0.35)) { items = found }
         }
         .task(id: request) {
             await feed.load(request.seeds, context: request.metadata + request.addons.uuidString) { seed in
@@ -63,10 +80,10 @@ struct HomeUpNext: View {
             }
         }
         .onDisappear { feed.cancel() }
-        .downloadedPlayback(router)
-        .navigationDestination(item: $detail) { DetailView(item: $0) }
+        .downloadedPlayback(router, showPage: { page = $0 })
+        .navigationDestination(item: $page) { $0.view }
         .sheet(item: $selection) { item in
-            StreamPickerView(media: item.media, video: VideoSelection(episode: item.episode))
+            StreamPickerView(media: item.media, video: VideoSelection(episode: item.episode)) { page = $0 }
                 .presentationDragIndicator(.visible)
         }
     }
@@ -77,7 +94,6 @@ private struct UpNextShelf: View {
     let play: (UpNextFeedController.Item) -> Void
     let viewDetails: (MediaItem) -> Void
     @State private var prefetch = ArtworkPrefetchState()
-    @State private var visible = false
     /// The cards' width, which follows the screen's.
     @State private var cardWidth: CGFloat = 0
 
@@ -90,29 +106,24 @@ private struct UpNextShelf: View {
     }
 
     var body: some View {
+        let artwork = artworkItems
         ScrollView(.horizontal) {
             LazyHStack(spacing: 14) {
                 ForEach(items) { item in
                     UpNextCard(item: item, play: { play(item) }, viewDetails: viewDetails)
-                        .shelfScrollMotion()
                         .onGeometryChange(for: CGFloat.self) {
                             $0.size.width
                         } action: {
                             cardWidth = $0
                         }
-                        .onScrollVisibilityChange(threshold: 0.01) { active in
-                            prefetch.visibility(active, key: item.media.key, items: artworkItems)
-                        }
+                        .onAppear { prefetch.visibility(true, key: item.media.key, items: artwork) }
+                        .onDisappear { prefetch.visibility(false, key: item.media.key, items: artwork) }
                 }
             }.scrollTargetLayout()
         }.snapsToCards(margin: 20, stride: cardWidth + 14).scrollIndicators(.hidden).appScrollEdges()
-            .onScrollVisibilityChange(threshold: 0.01) { visible = $0 }
-            .prefetchArtwork(visible ? prefetch.urls(artworkItems) : [])
-            .preparesTitlePages(visible ? prefetch.visibleItems(items.map(\.media)) : [])
-            .onDisappear {
-                visible = false
-                prefetch.reset()
-            }
+            .onScrollVisibilityChange(threshold: 0.01) { prefetch.isVisible = $0 }
+            .modifier(CardShelfPrefetch(prefetch: prefetch, artwork: artwork, titles: items.map(\.media)))
+            .onDisappear { prefetch.reset() }
     }
 }
 
@@ -128,12 +139,12 @@ private struct UpNextCard: View {
     var body: some View {
         Button(action: play) {
             HomePlaybackCard(item: item.media, subtitle: item.episode.label, isNewEpisode: isNew)
-        }.buttonStyle(.plain).hoverEffect(.lift)
+        }.buttonStyle(.menuCard).pointerLift()
             .accessibilityLabel(
                 "Play \(item.media.name), \(isNew ? "new episode, " : "")\(item.episode.label)"
             )
             .overlay(alignment: .bottomTrailing) {
-                PlaybackCardOptions(name: item.media.name) { options }
+                PlaybackCardOptions(name: item.media.name) { TitlePreviewMenu { previewActions } }
             }
             .titlePreview(cornerRadius: 16) {
                 TitlePreviewContent(
@@ -147,7 +158,6 @@ private struct UpNextCard: View {
                 AboutDescriptionView(
                     title: item.episode.displayTitle, description: item.episode.overview ?? ""
                 )
-                .presentationDetents([.medium, .large]).presentationDragIndicator(.visible)
             }
     }
 
@@ -157,10 +167,10 @@ private struct UpNextCard: View {
     }
 
     private var previewActions: [TitlePreviewAction] {
-        var actions = [TitlePreviewAction(title: "Play episode", systemImage: "play", perform: play)]
+        var actions = [TitlePreviewAction(title: "Play Episode", systemImage: "play", perform: play)]
         if hasOverview {
             actions.append(
-                TitlePreviewAction(title: "Episode description", systemImage: "text.alignleft") {
+                TitlePreviewAction(title: "Episode Description", systemImage: "text.alignleft") {
                     showingDescription = true
                 })
         }
@@ -171,40 +181,11 @@ private struct UpNextCard: View {
                 Haptics.play(.success)
                 store.setWatched(true, for: item.media, episode: item.episode)
             })
-        let saved = store.contains(item.media)
+        actions.append(.toggleLibrary(item.media, store: store))
         actions.append(
-            TitlePreviewAction(
-                title: saved ? "Remove from Library" : "Add to Library",
-                systemImage: saved ? "checkmark" : "plus"
-            ) {
-                Haptics.play(saved ? .light : .success)
-                store.toggleLibrary(item.media)
+            TitlePreviewAction(title: "Remove from Up Next", systemImage: "minus.circle") {
+                store.removeFromUpNext(item.media)
             })
         return actions
-    }
-
-    @ViewBuilder private var options: some View {
-        Button("Play episode", systemImage: "play", action: play)
-        if let overview = item.episode.overview,
-            !overview.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        {
-            Button("Episode description", systemImage: "text.alignleft") { showingDescription = true }
-        }
-        NavigationLink {
-            DetailView(item: item.media)
-        } label: {
-            Label("View Details", systemImage: "info.circle")
-        }
-        Button("Mark Episode as Watched", systemImage: "checkmark.circle") {
-            Haptics.play(.success)
-            store.setWatched(true, for: item.media, episode: item.episode)
-        }
-        Button(
-            store.contains(item.media) ? "Remove from Library" : "Add to Library",
-            systemImage: store.contains(item.media) ? "checkmark" : "plus"
-        ) {
-            Haptics.play(store.contains(item.media) ? .light : .success)
-            store.toggleLibrary(item.media)
-        }
     }
 }

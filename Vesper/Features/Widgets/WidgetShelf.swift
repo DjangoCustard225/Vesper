@@ -14,6 +14,8 @@ struct WidgetShelf: Codable, Equatable {
         var subtitle: String?
         /// Short episode label, such as "S1 · E2".
         var episodeLabel: String?
+        /// The short line on a picture: "S1 · E2 · 20m" in Continue Watching, "S1 · E2" in Up Next.
+        var caption: String?
         var season: Int?
         var episode: Int?
         /// Watched fraction, 0...1, for Continue Watching.
@@ -21,6 +23,11 @@ struct WidgetShelf: Codable, Equatable {
         /// Artwork file names inside the shelf directory.
         var backdropImage: String?
         var posterImage: String?
+        /// The title's logo, drawn over the backdrop.
+        var logoImage: String?
+        /// Where the logo and a backdrop without a printed title came from, so the app needn't ask again.
+        var logoURL: String?
+        var plainBackdropURL: String?
         /// Remote poster, passed back to the app so the title page has artwork while it loads.
         var posterURL: String?
         /// The title's media key, used to resume it.
@@ -44,6 +51,12 @@ struct WidgetShelf: Codable, Equatable {
     var catalogs: [Catalog] = []
 
     static let fileName = "widget-shelf.json"
+
+    /// Whether Vesper has saved a shelf yet.
+    static var isPublished: Bool {
+        guard let directory = SharedContainer.shelfDirectory else { return false }
+        return FileManager.default.fileExists(atPath: directory.appending(path: fileName).path)
+    }
 
     static func load() -> WidgetShelf {
         guard let directory = SharedContainer.shelfDirectory,
@@ -102,32 +115,52 @@ enum WidgetLink {
 
 /// Locates the App Group shared with the widget extension.
 ///
-/// Sideloading tools rename App Groups to fit the signing account (AltStore and SideStore list the
-/// new names under `ALTAppGroups` in the app's Info.plist), so those names are tried before the
-/// original. Without a usable group, as in LiveContainer, there is no container and widgets stay empty.
+/// Sideloading tools don't always keep Vesper's own group. AltStore and SideStore rename it and list the
+/// new names under `ALTAppGroups` in Info.plist; tools that sign with a certificate, such as Feather,
+/// give the app whichever groups its provisioning profile has. Both are read here. Without any group,
+/// as in LiveContainer, there is no container and the widgets say so.
 enum SharedContainer {
     static let defaultGroup = "group.app.vesper"
 
-    static var shelfDirectory: URL? {
-        guard let container = url else { return nil }
-        return container.appending(path: "Widgets", directoryHint: .isDirectory)
-    }
-
-    static var url: URL? {
+    /// The app and the widgets work this out from the same files, so they agree on the folder.
+    static let shelfDirectory: URL? = {
         for group in groups {
-            if let url = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: group) {
-                return url
-            }
+            guard
+                let container = FileManager.default.containerURL(
+                    forSecurityApplicationGroupIdentifier: group)
+            else { continue }
+            // Apps signed with the same certificate can share another group, so the folder is named there.
+            let folder = group.contains("app.vesper") ? "Widgets" : "Vesper Widgets"
+            return container.appending(path: folder, directoryHint: .isDirectory)
         }
         return nil
+    }()
+
+    /// Groups both the app and the widgets were signed with, then any other they might open.
+    private static var groups: [String] {
+        var app = Bundle.main.bundleURL
+        // An extension lives at Vesper.app/PlugIns/Name.appex.
+        if app.pathExtension == "appex" { app = app.deletingLastPathComponent().deletingLastPathComponent() }
+        let widgets = app.appending(path: "PlugIns/VesperWidgets.appex", directoryHint: .isDirectory)
+        let lists = [app, widgets].map(signedGroups).filter { !$0.isEmpty }
+        let all = lists.flatMap { $0 } + [defaultGroup]
+        return all.filter { group in lists.allSatisfy { $0.contains(group) } } + all
     }
 
-    private static var groups: [String] {
-        var bundles = [Bundle.main]
-        // An extension lives at Vesper.app/PlugIns/Name.appex; the app's Info.plist lists renamed groups.
-        let app = Bundle.main.bundleURL.deletingLastPathComponent().deletingLastPathComponent()
-        if app.pathExtension == "app", let bundle = Bundle(url: app) { bundles.append(bundle) }
-        let renamed = bundles.flatMap { ($0.object(forInfoDictionaryKey: "ALTAppGroups") as? [String]) ?? [] }
-        return renamed + [defaultGroup]
+    private static func signedGroups(in bundle: URL) -> [String] {
+        let renamed = Bundle(url: bundle)?.object(forInfoDictionaryKey: "ALTAppGroups") as? [String]
+        return ((renamed ?? []) + profileGroups(in: bundle)).filter { !$0.contains("*") }
+    }
+
+    /// The groups in the bundle's provisioning profile, a signed file with a property list inside.
+    private static func profileGroups(in bundle: URL) -> [String] {
+        guard let data = try? Data(contentsOf: bundle.appending(path: "embedded.mobileprovision")),
+            let start = data.range(of: Data("<?xml".utf8)),
+            let end = data.range(of: Data("</plist>".utf8), in: start.lowerBound..<data.endIndex),
+            let profile = try? PropertyListSerialization.propertyList(
+                from: data[start.lowerBound..<end.upperBound], format: nil) as? [String: Any],
+            let entitlements = profile["Entitlements"] as? [String: Any]
+        else { return [] }
+        return entitlements["com.apple.security.application-groups"] as? [String] ?? []
     }
 }

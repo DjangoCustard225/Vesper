@@ -10,10 +10,6 @@ struct SetupReadyStep: View {
         store.enabledAddons.map(\.manifest.name) + (UsenetService.shared.provider == nil ? [] : ["Usenet"])
     }
 
-    private var tracking: String? {
-        store.trakt.isConnected ? "Trakt" : store.simkl.isConnected ? "SIMKL" : nil
-    }
-
     var body: some View {
         SetupPage(
             symbol: "sparkles.tv", title: "You’re all set",
@@ -30,8 +26,9 @@ struct SetupReadyStep: View {
                     title: "Sources", detail: sources.isEmpty ? "None yet" : sources.formatted(),
                     symbol: "play.tv", done: !sources.isEmpty)
                 SetupRow(
-                    title: "Tracking", detail: tracking ?? "On this device", symbol: "checkmark.circle",
-                    done: tracking != nil)
+                    title: "Tracking", detail: store.syncedService ?? "On this device",
+                    symbol: "checkmark.circle",
+                    done: store.syncedService != nil)
             } footer: {
                 Text(
                     "Settings also has online subtitles, IMDb and Rotten Tomatoes scores, and downloads for watching offline."

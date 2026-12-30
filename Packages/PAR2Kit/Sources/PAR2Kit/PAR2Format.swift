@@ -74,6 +74,10 @@ enum PAR2Parser {
         data.withUnsafeBytes { (bytes: UnsafeRawBufferPointer) in
             var i = 0
             let n = bytes.count
+            // Bytes hashed for packets that then turned out to be damaged. A crafted file full of fake
+            // headers could otherwise keep this busy for hours. Real files stay far below the limit.
+            var wasted = 0
+            let wasteLimit = 4 * n
 
             while i + 64 <= n {
                 // Find the next magic.
@@ -114,6 +118,8 @@ enum PAR2Parser {
                 let hash = Array(bytes[(i + 16)..<(i + 32)])
                 let signed = Data(bytes[(i + 32)..<(i + length)])  // recoverySetID + type + body
                 guard Array(Insecure.MD5.hash(data: signed)) == hash else {
+                    wasted += signed.count
+                    if wasted > wasteLimit { break }
                     i += 1
                     continue
                 }

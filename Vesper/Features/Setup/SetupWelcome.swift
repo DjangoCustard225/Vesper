@@ -72,8 +72,10 @@ private struct PosterWall: View {
         .clipped().ignoresSafeArea().allowsHitTesting(false).accessibilityHidden(true)
         .task {
             guard posters.isEmpty, let page = try? await store.tmdbCatalog(.popularMovies) else { return }
-            withAnimation(.easeIn(duration: 0.8)) { posters = page.items.compactMap(\.poster) }
-            guard !reduceMotion else { return }
+            withAnimation(reduceMotion ? nil : .easeIn(duration: 0.8)) {
+                posters = page.items.compactMap(\.poster)
+            }
+            guard !reduceMotion, !PowerSaving.shared.isOn else { return }
             withAnimation(.easeInOut(duration: 24).repeatForever(autoreverses: true)) { drifting = true }
         }
     }

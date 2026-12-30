@@ -235,7 +235,25 @@ actor FileAssembler {
         if cleaned == "." || cleaned == ".." { cleaned = "" }
         // Strip leading dots so a name can't become hidden or resolve oddly.
         while cleaned.hasPrefix(".") { cleaned.removeFirst() }
-        return cleaned.isEmpty ? "file" : String(cleaned.prefix(200))
+        return cleaned.isEmpty ? "file" : shortened(cleaned)
+    }
+
+    /// Cuts a name to 200 bytes, as the file system allows 255. A name in Cyrillic or Japanese passes
+    /// that well before 200 characters. The cut is in the middle, as the end holds the part number and
+    /// extension. PAR2Kit's `PAR2Job.shortened` does the same, so both agree on where a file is.
+    static func shortened(_ name: String) -> String {
+        guard name.utf8.count > 200 else { return name }
+        let end = String(prefix(of: name.reversed(), bytes: 100).reversed())
+        return prefix(of: Array(name), bytes: 200 - end.utf8.count) + end
+    }
+
+    private static func prefix(of characters: [Character], bytes: Int) -> String {
+        var left = bytes
+        return String(
+            characters.prefix {
+                left -= $0.utf8.count
+                return left >= 0
+            })
     }
 
     private func excludeFromBackup(_ url: URL) {

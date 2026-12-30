@@ -84,8 +84,32 @@ public final class PAR2Job {
     /// outside the download folder during repair).
     private func fileURL(for name: String) -> URL {
         var component = (name as NSString).lastPathComponent
-        if component.isEmpty || component == "." || component == ".." { component = "recovered.bin" }
+        while component.hasPrefix(".") { component.removeFirst() }
+        component = Self.shortened(component)
+        // Never the download engine's own files, which a repair would overwrite.
+        let lowercased = component.lowercased()
+        if lowercased == "checkpoint.json" || lowercased.hasSuffix(".part") {
+            component = "recovered-" + component
+        }
+        if component.isEmpty { component = "recovered.bin" }
         return directory.appending(path: component)
+    }
+
+    /// Cuts a name to 200 bytes the way DownloadEngine's `FileAssembler.shortened` does, so both agree
+    /// on where a file is.
+    static func shortened(_ name: String) -> String {
+        guard name.utf8.count > 200 else { return name }
+        let end = String(prefix(of: name.reversed(), bytes: 100).reversed())
+        return prefix(of: Array(name), bytes: 200 - end.utf8.count) + end
+    }
+
+    private static func prefix(of characters: [Character], bytes: Int) -> String {
+        var left = bytes
+        return String(
+            characters.prefix {
+                left -= $0.utf8.count
+                return left >= 0
+            })
     }
 
     // MARK: - Filename restoration

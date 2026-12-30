@@ -1,5 +1,4 @@
 import SwiftUI
-import VesperCore
 
 struct AppAboutView: View {
     static var version: String {
@@ -38,7 +37,7 @@ struct CreditsView: View {
                 }
                 VStack(alignment: .leading, spacing: 12) {
                     Text("TheTVDB").font(.headline)
-                    Text("Optional TV show metadata and artwork provided by TheTVDB.")
+                    Text("Optional show metadata and artwork provided by TheTVDB.")
                         .foregroundStyle(.secondary)
                     Link("TheTVDB", destination: URL(string: "https://thetvdb.com")!)
                 }

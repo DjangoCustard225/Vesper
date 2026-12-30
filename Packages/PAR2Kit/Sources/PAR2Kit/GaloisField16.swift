@@ -35,14 +35,6 @@ enum GaloisField16 {
         return tables.antilog[sum]
     }
 
-    /// a raised to a non-negative power.
-    static func pow(_ a: UInt16, _ exponent: Int) -> UInt16 {
-        if exponent == 0 { return 1 }
-        if a == 0 { return 0 }
-        let logProduct = (Int(tables.log[Int(a)]) * exponent) % limit
-        return tables.antilog[logProduct]
-    }
-
     /// Multiplicative inverse (a != 0).
     static func inverse(_ a: UInt16) -> UInt16 {
         precondition(a != 0, "no inverse for 0")

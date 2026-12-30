@@ -35,6 +35,7 @@ struct CatalogView: View {
         .id(loadedRequest).appBackground().navigationTitle(
             store.catalogTitle(.addon(currentFeed))
         )
+        .measuresScrolling("Catalog")
         .toolbar(.visible, for: .navigationBar)
         .toolbar {
             if !currentFeed.catalog.filters.isEmpty {

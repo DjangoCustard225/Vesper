@@ -170,8 +170,9 @@ public enum YEncDecoder {
     /// Parse `key=value` attributes from a yEnc header line. `name=` (when present) is always
     /// last and captures the remainder of the line, so it is extracted first.
     private static func attributes(of line: Data, keyword: String) -> [String: String] {
-        // Latin-1 never fails and round-trips bytes 1:1 (filenames may be non-UTF8).
-        guard var s = String(data: line, encoding: .isoLatin1) else { return [:] }
+        // Names are UTF-8 today. Older ones may not be, and Latin-1 reads any bytes.
+        guard var s = String(data: line, encoding: .utf8) ?? String(data: line, encoding: .isoLatin1)
+        else { return [:] }
         if s.hasPrefix(keyword) { s.removeFirst(keyword.count) }
 
         var result: [String: String] = [:]

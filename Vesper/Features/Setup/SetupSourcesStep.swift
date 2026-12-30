@@ -9,6 +9,7 @@ struct SetupSourcesStep: View {
     @Environment(AppStore.self) private var store
     @State private var addingUsenet = false
     @State private var skipping = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var usenetHost: String? { UsenetService.shared.provider?.host }
     private var connected: Bool { store.hasStreamingAddon || usenetHost != nil }
@@ -49,7 +50,7 @@ struct SetupSourcesStep: View {
                 Text("Only if you have a Usenet subscription.")
             }
         }
-        .animation(.smooth(duration: 0.3), value: store.addons)
+        .animation(reduceMotion ? nil : .smooth(duration: 0.3), value: store.addons)
         .sheet(isPresented: $addingUsenet) { SetupUsenetSheet() }
         .confirmationDialog("Nothing will play yet", isPresented: $skipping, titleVisibility: .visible) {
             Button("Skip for Now", action: next)

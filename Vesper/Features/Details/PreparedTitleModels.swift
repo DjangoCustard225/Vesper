@@ -22,6 +22,8 @@ import VesperCore
 
     static func has(_ key: String) -> Bool { models.contains { $0.key == key } }
 
+    static func remove(_ keys: Set<String>) { models.removeAll { keys.contains($0.key) } }
+
     static func removeAll() { models.removeAll() }
 }
 

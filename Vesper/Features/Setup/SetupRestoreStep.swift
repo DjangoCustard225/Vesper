@@ -1,7 +1,7 @@
 import SwiftUI
 import UniformTypeIdentifiers
 
-/// Restoring a backup exported from another device: library, add-ons and keys.
+/// Restoring a backup exported from another device: library, watch history, add-ons and keys.
 struct SetupRestoreStep: View {
     let next: () -> Void
     @Environment(AppStore.self) private var store
@@ -12,7 +12,7 @@ struct SetupRestoreStep: View {
     var body: some View {
         SetupPage(
             symbol: "arrow.down.doc", title: "Restore a backup",
-            message: "Bring your library, add-ons and accounts from another device.",
+            message: "Bring your library, watch history, add-ons and keys from another device.",
             button: result == nil ? "Choose Backup" : "Continue", busy: restoring,
             action: { if result == nil { choosing = true } else { next() } }
         ) {

@@ -53,7 +53,10 @@ public struct UsenetProvider: Codable, Sendable, Equatable {
             !host.contains(where: { $0.isWhitespace || "/\\@".contains($0) }),
             (1...65535).contains(port), Self.connectionRange.contains(connections),
             [username, password].allSatisfy({
-                $0.utf8.count <= 4096 && !$0.contains(where: { $0 == "\r" || $0 == "\n" || $0 == "\0" })
+                // A line break would let the rest reach the server as a command of its own. Unicode
+                // scalars, as "\r\n" is a single Character that equals neither half.
+                $0.utf8.count <= 4096
+                    && !$0.unicodeScalars.contains(where: { $0 == "\r" || $0 == "\n" || $0 == "\0" })
             })
         else { throw UsenetError.providerRequired }
         return self

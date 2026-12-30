@@ -1,13 +1,15 @@
 import SwiftUI
 import VesperCore
 
+/// Saved and downloaded titles. It is also the whole app while the device is offline (`offlineOnly`).
 struct LibraryView: View {
     @Environment(AppStore.self) private var store
     @State private var filter = "all"
     @State private var selectedDownload: MediaItem?
-    @State private var selectedDetail: MediaItem?
+    @State private var page: AppPage?
     @State private var titles = LibraryTitles()
     @State private var showingDownloads = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     var offlineOnly = false
     var goOnline: (() -> Void)? = nil
 
@@ -69,44 +71,27 @@ struct LibraryView: View {
     var body: some View {
         // Downloads save their progress every few seconds; the titles are only rebuilt when they change.
         let allItems = titles.items(for: titlesKey) { allItems }
-        let items = allItems.filter { filter == "all" || $0.type == filter }
+        let items = filter == "all" ? allItems : allItems.filter { $0.type == filter }
         ScrollView {
             VStack(alignment: .leading, spacing: 24) {
                 if allItems.isEmpty {
-                    ContentUnavailableView(
-                        offlineOnly ? "No downloaded videos" : "Make it a movie night",
-                        systemImage: offlineOnly ? "arrow.down.circle" : "bookmark",
-                        description: Text(
-                            offlineOnly
-                                ? "Your completed downloads appear here."
-                                : "Save a movie or series to see it here.")
-                    ).padding(.top, 70)
+                    emptyLibrary.padding(.top, 70)
                 } else if items.isEmpty {
                     ContentUnavailableView(
                         filter == "movie" ? "No movies yet" : "No shows yet", systemImage: "rectangle.stack"
-                    ).padding(.top, 70)
+                    )
+                    .padding(.top, 70)
                 } else {
-                    MediaGrid(
-                        items: items,
-                        onSelect: { item in
-                            // Offline, only what is saved can be opened. Otherwise a title always opens its
-                            // own page, which plays the download too.
-                            if offline, records.contains(where: { $0.media.isSameTitle(as: item) }) {
-                                selectedDownload = item
-                            } else {
-                                selectedDetail = item
-                            }
-                        },
-                        onViewDetails: offline ? { selectedDetail = $0 } : nil,
-                        showsDownloadProgress: !offlineOnly)
+                    grid(items)
                 }
-            }.padding(20).frame(maxWidth: 1100).frame(maxWidth: .infinity)
+            }
+            .padding(20).frame(maxWidth: .infinity)
+            .animation(reduceMotion ? nil : .smooth(duration: 0.35), value: items.map(\.key))
         }
+        .measuresScrolling("Library")
         .appBackground().navigationTitle(offlineOnly ? "Downloaded" : "Library")
-        .navigationDestination(item: $selectedDetail) {
-            DetailView(item: $0)
-        }
-        .navigationDestination(isPresented: $showingDownloads) { DownloadsView(showsSettings: true) }
+        .navigationDestination(item: $page) { $0.view }
+        .navigationDestination(isPresented: $showingDownloads) { DownloadsView() }
         .toolbar {
             if !offlineOnly {
                 ToolbarItem(placement: .topBarTrailing) {
@@ -127,7 +112,34 @@ struct LibraryView: View {
             }
         }
         .sheet(item: $selectedDownload) { item in
-            DownloadTitleSheet(media: item, completedOnly: offlineOnly)
+            DownloadTitleSheet(media: item, completedOnly: offlineOnly) { page = $0 }
+        }
+    }
+
+    private var emptyLibrary: some View {
+        ContentUnavailableView(
+            offlineOnly ? "No downloaded videos" : "Make it a movie night",
+            systemImage: offlineOnly ? "arrow.down.circle" : "bookmark",
+            description: Text(
+                offlineOnly
+                    ? "Your completed downloads appear here." : "Save a movie or show to see it here."))
+    }
+
+    private func grid(_ items: [MediaItem]) -> some View {
+        MediaGrid(
+            items: items, onSelect: open, onViewDetails: offline ? { page = .title($0) } : nil,
+            showsDownloadProgress: !offlineOnly
+        )
+        .equatable()
+    }
+
+    /// Offline, only what is saved can be opened. Otherwise a title always opens its own page, which
+    /// plays the download too.
+    private func open(_ item: MediaItem) {
+        if offline, records.contains(where: { $0.media.isSameTitle(as: item) }) {
+            selectedDownload = item
+        } else {
+            page = .title(item)
         }
     }
 }

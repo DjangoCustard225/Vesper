@@ -22,28 +22,25 @@ struct RelatedTitlesView: View {
             if !shown.isEmpty || model.loading || model.error != nil {
                 VStack(alignment: .leading, spacing: 12) {
                     NavigationLink {
-                        ScrollView {
-                            CatalogContentView(model: model, emptyTitle: "No related titles")
-                        }
-                        .appBackground().navigationTitle("Related").toolbar(.visible, for: .navigationBar)
+                        AllRelatedTitlesView(details: details)
                     } label: {
                         CatalogHeading(title: "Related")
                     }
-                    .buttonStyle(.plain).padding(.horizontal, 24).accessibilityHint(
+                    .buttonStyle(.card).padding(.horizontal, Design.pageMargin).accessibilityHint(
                         "Shows all related titles")
-                    if !shown.isEmpty {
-                        PosterShelf(items: Array(shown.prefix(20)), horizontalPadding: 24)
-                    }
-                    // The row shows the first page only; later pages load on the Related page.
-                    if model.loading, shown.isEmpty {
-                        SkeletonShelf(showsTitle: false, horizontalPadding: 24)
+                    if !shown.isEmpty || model.loading {
+                        LoadingSwap(isLoading: shown.isEmpty) {
+                            PosterShelf(items: Array(shown.prefix(20)), horizontalPadding: Design.pageMargin)
+                        } placeholder: {
+                            SkeletonShelf(showsTitle: false, horizontalPadding: Design.pageMargin)
+                        }
                     }
                     if let error = model.error {
                         ErrorNotice(message: error) {
                             Task { await model.loadMore() }
-                        }.padding(.horizontal, 24)
+                        }.padding(.horizontal, Design.pageMargin)
                     }
-                }.padding(.horizontal, -24)
+                }.padding(.horizontal, -Design.pageMargin)
             }
         }
         .task(id: requestKey) {
@@ -56,5 +53,30 @@ struct RelatedTitlesView: View {
         }
         .onChange(of: store.cacheChanges) { _, change in model.refresh(cacheIDs: change.ids) }
         .onDisappear { model.cancel() }
+    }
+}
+
+/// Every related title, page by page. It loads its own: the row on the title page stops loading once
+/// this page covers it.
+private struct AllRelatedTitlesView: View {
+    @Environment(AppStore.self) private var store
+    let details: MetadataEnrichment
+    @State private var model = CatalogController()
+    @State private var loadedRevision: UUID?
+
+    var body: some View {
+        ScrollView { CatalogContentView(model: model, emptyTitle: "No related titles") }
+            .appBackground().measuresScrolling("Related")
+            .navigationTitle("Related").toolbar(.visible, for: .navigationBar)
+            .task(id: store.tmdbRevision) {
+                if loadedRevision == store.tmdbRevision {
+                    if model.items.isEmpty, model.error == nil { await model.loadMore() }
+                    return
+                }
+                loadedRevision = store.tmdbRevision
+                await model.load(store.relatedSource(details))
+            }
+            .onChange(of: store.cacheChanges) { _, change in model.refresh(cacheIDs: change.ids) }
+            .onDisappear { model.cancel() }
     }
 }

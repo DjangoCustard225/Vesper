@@ -34,20 +34,7 @@ actor FallbackServer {
         }
 
         do {
-            let result = try await withTaskCancellationHandler {
-                try await withThrowingTaskGroup(of: [Data].self) { group in
-                    group.addTask { try await connection.fetchBody(messageID: messageID) }
-                    group.addTask {
-                        try await Task.sleep(for: .seconds(30))
-                        await connection.close()
-                        throw NNTPError.timeout
-                    }
-                    defer { group.cancelAll() }
-                    return try await group.next() ?? []
-                }
-            } onCancel: {
-                Task { await connection.close() }
-            }
+            let result = try await connection.fetchBodyUnlessStalled(messageID: messageID)
             await connection.close()
             return result
         } catch {
