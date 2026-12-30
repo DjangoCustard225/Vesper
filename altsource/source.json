@@ -21,8 +21,7 @@
         "https://raw.githubusercontent.com/DjangoCustard225/Vesper/main/altsource/screenshots/movie.jpg",
         "https://raw.githubusercontent.com/DjangoCustard225/Vesper/main/altsource/screenshots/episodes.jpg",
         "https://raw.githubusercontent.com/DjangoCustard225/Vesper/main/altsource/screenshots/library.jpg",
-        "https://raw.githubusercontent.com/DjangoCustard225/Vesper/main/altsource/screenshots/search.jpg",
-        "https://raw.githubusercontent.com/DjangoCustard225/Vesper/main/altsource/screenshots/player.jpg"
+        "https://raw.githubusercontent.com/DjangoCustard225/Vesper/main/altsource/screenshots/search.jpg"
       ],
       "screenshots": [
         {
@@ -49,11 +48,6 @@
           "imageURL": "https://raw.githubusercontent.com/DjangoCustard225/Vesper/main/altsource/screenshots/search.jpg",
           "width": 1206,
           "height": 2622
-        },
-        {
-          "imageURL": "https://raw.githubusercontent.com/DjangoCustard225/Vesper/main/altsource/screenshots/player.jpg",
-          "width": 2622,
-          "height": 1206
         }
       ],
       "version": "0.8",
