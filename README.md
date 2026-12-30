@@ -20,6 +20,17 @@
   <img src="docs/screenshots/vesper.png" width="100%" alt="Vesper on iPad in landscape and on iPhone">
 </p>
 
+<p align="center">
+  <img src="docs/screenshots/discover.webp" width="24%" alt="Discover page with a featured movie and Continue Watching">
+  <img src="docs/screenshots/episodes.webp" width="24%" alt="Show page with its episodes">
+  <img src="docs/screenshots/library.webp" width="24%" alt="Library of saved movies and shows">
+  <img src="docs/screenshots/search.webp" width="24%" alt="Search page with genres to browse">
+</p>
+
+<p align="center">
+  <img src="docs/screenshots/player.webp" width="98%" alt="Video player in landscape">
+</p>
+
 ## Features
 
 - Stream through Stremio add-ons, including debrid, or your own Usenet provider.
@@ -56,6 +67,6 @@ The IPA is saved to `xtool/Vesper.ipa`. Your build won't include a TMDB key, so 
 
 ## Credits
 
-Vesper is independent of Stremio. Playback uses [AetherEngine](https://github.com/superuser404notfound/AetherEngine), and Usenet support includes code from [SwiftNZB](https://github.com/valentinlehmann/swiftnzb) ([MIT license](Packages/UsenetEngine/LICENSE)). Other notices are in **Settings → About → Credits**.
+Vesper is independent of Stremio. Playback uses [AetherEngine](https://github.com/superuser404notfound/AetherEngine), and Usenet support includes code from [SwiftNZB](https://github.com/valentinlehmann/swiftnzb) ([MIT license](Packages/UsenetEngine/LICENSE)). Other notices are in **Settings → About → Credits**. The player screenshot shows [Sintel](https://durian.blender.org), © Blender Foundation, [CC BY 3.0](https://creativecommons.org/licenses/by/3.0/).
 
 Vesper is available under the [MIT License](LICENSE).
